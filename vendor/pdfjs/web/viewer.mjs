@@ -20168,7 +20168,9 @@ const PDFViewerApplication = {
     }
   },
   _hasChanges() {
-    return this.pdfDocument?.annotationStorage.size > 0 || this.pdfThumbnailViewer?.hasStructuralChanges() || this._mergedDocumentNeedsSaving === true;
+    // PDF Web Translate: keep the original warning for unsaved or unsupported edits.
+    const storage = this.pdfDocument?.annotationStorage;
+    return (storage?.hasUnsavedLocalChanges?.() ?? (storage?.size > 0)) || this.pdfThumbnailViewer?.hasStructuralChanges() || this._mergedDocumentNeedsSaving === true;
   },
   _initializeAnnotationStorageCallbacks(pdfDocument) {
     if (pdfDocument !== this.pdfDocument) {
@@ -21459,12 +21461,8 @@ function webViewerLoad() {
       source: window
     }
   });
-  try {
-    parent.document.dispatchEvent(event);
-  } catch (ex) {
-    console.error("webviewerloaded:", ex);
-    document.dispatchEvent(event);
-  }
+  // PDF Web Translate runs inside the extension's own PDF frame.
+  document.dispatchEvent(event);
   PDFViewerApplication.run(config);
 }
 document.blockUnblockOnload?.(true);

@@ -39,6 +39,29 @@
         <p class="settings-status" id="handler-status" role="status"></p>
       </section>
 
+      <section class="settings-card">
+        <strong>本地数据</strong>
+        <p>同一标签页缓存最近 100 条译文，关闭后清空。新增的高亮、文字和手绘会保存在本机，重新打开相同 PDF 时恢复。卸载前请下载带批注的副本。</p>
+      </section>
+
+      <details class="settings-card timing-card" id="timings">
+        <summary>翻译耗时<span id="timing-summary"></span></summary>
+        <p>首字从点击翻译计到首段有效文字写入浮窗。等待包含网络传输和模型响应，本地包含发请求前的准备和收到首段后的写入。</p>
+        <p id="timing-status" role="status"></p>
+        <div class="timing-scroll" hidden>
+          <table aria-label="最近的翻译耗时，单位为毫秒，最新在前">
+            <thead>
+              <tr><th>类型</th><th>本地</th><th>等待</th><th>首字</th><th>完成</th></tr>
+            </thead>
+            <tbody id="timing-rows"></tbody>
+          </table>
+        </div>
+        <div class="timing-footer">
+          <p>仅在本机保留最近 30 条，最新在前。单位为毫秒。缓存和失败不计入首字中位数。</p>
+          <button class="pdfsel-secondary" id="clear-timings" type="button" disabled>清空记录</button>
+        </div>
+      </details>
+
       <p class="settings-footer">
         划选 PDF 正文后点「翻译」，或按 <kbd>Alt</kbd> + <kbd>T</kbd>。
         <a href="vendor/pdfjs/web/viewer.html">打开本地 PDF</a>

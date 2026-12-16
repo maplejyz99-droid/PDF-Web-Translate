@@ -3086,6 +3086,7 @@ class AnnotationEditorUIManager {
   addToAnnotationStorage(editor) {
     if (!editor.isEmpty() && this.#annotationStorage && !this.#annotationStorage.has(editor.id)) {
       this.#annotationStorage.setValue(editor.id, editor);
+      this.#notifyLocalEdit();
     }
   }
   a11yAlert(messageId, args = null) {
@@ -3483,13 +3484,28 @@ class AnnotationEditorUIManager {
         this.#annotationStorage.remove(id);
         promises.push(layer.deserialize(editor).then(deserializedEditor => {
           if (deserializedEditor) {
+            // PDF Web Translate: carry the local ID through lazy page rendering.
+            if (editor.localAnnotationId) {
+              deserializedEditor.localAnnotationId = editor.localAnnotationId;
+              if (editor.localBox) {
+                [deserializedEditor.x, deserializedEditor.y, deserializedEditor.width, deserializedEditor.height] = editor.localBox;
+              }
+            }
             deserializedEditor.isClone = true;
             layer.addOrRebuild(deserializedEditor);
+            if (editor.localAnnotationId) {
+              delete deserializedEditor.isClone;
+              this._eventBus.dispatch("pdfselannotationrestored", { source: this, editor: deserializedEditor });
+            }
           }
         }));
       }
     }
     return Promise.all(promises);
+  }
+  // PDF Web Translate: state-change events alone miss consecutive edits.
+  #notifyLocalEdit() {
+    this._eventBus.dispatch("pdfselannotationschanged", { source: this });
   }
   #dispatchUpdateStates(details) {
     const hasChanged = Object.entries(details).some(([key, value]) => this.#previousStates[key] !== value);
@@ -3783,6 +3799,7 @@ class AnnotationEditorUIManager {
     this.unselect(editor);
     if (!editor.annotationElementId || !this.#deletedAnnotationsElementIds.has(editor.annotationElementId)) {
       this.#annotationStorage?.remove(editor.id);
+      this.#notifyLocalEdit();
     }
   }
   addDeletedAnnotationElement(editor) {
@@ -3883,6 +3900,7 @@ class AnnotationEditorUIManager {
   }
   undo() {
     this.#commandManager.undo();
+    this.#notifyLocalEdit();
     this.#dispatchUpdateStates({
       hasSomethingToUndo: this.#commandManager.hasSomethingToUndo(),
       hasSomethingToRedo: this.#commandManager.hasSomethingToRedo(),
@@ -3892,6 +3910,7 @@ class AnnotationEditorUIManager {
   }
   redo() {
     this.#commandManager.redo();
+    this.#notifyLocalEdit();
     this.#dispatchUpdateStates({
       hasSomethingToUndo: this.#commandManager.hasSomethingToUndo(),
       hasSomethingToRedo: this.#commandManager.hasSomethingToRedo(),
@@ -3900,6 +3919,7 @@ class AnnotationEditorUIManager {
   }
   addCommands(params) {
     this.#commandManager.add(params);
+    this.#notifyLocalEdit();
     this.#dispatchUpdateStates({
       hasSomethingToUndo: true,
       hasSomethingToRedo: false,
@@ -6030,8 +6050,11 @@ class AnnotationEditor {
       div.style.maxWidth = `${(100 * parentHeight / parentWidth).toFixed(2)}%`;
       div.style.maxHeight = `${(100 * parentWidth / parentHeight).toFixed(2)}%`;
     }
-    const [tx, ty] = this.getInitialTranslation();
-    this.translate(tx, ty);
+    // Locally restored text boxes already include the insertion offset.
+    if (!this.localAnnotationId) {
+      const [tx, ty] = this.getInitialTranslation();
+      this.translate(tx, ty);
+    }
     bindEvents(this, div, ["keydown", "pointerdown", "dblclick"]);
     this.#addTouchManager();
     this.addStandaloneCommentButton();
@@ -28117,7 +28140,8 @@ class AnnotationEditorLayer {
       editor.isAttachedToDOM = true;
     }
     editor.fixAndSetPosition();
-    editor.onceAdded(!this.#isEnabling);
+    // Restoring a local mark must not take focus or create an undo command.
+    editor.onceAdded(!this.#isEnabling && !editor.localAnnotationId);
     this.#uiManager.addToAnnotationStorage(editor);
     editor._reportTelemetry(editor.telemetryInitialData);
   }
@@ -28157,6 +28181,9 @@ class AnnotationEditorLayer {
     }
   }
   addUndoableEditor(editor) {
+    if (editor.localAnnotationId) {
+      return;
+    }
     const cmd = () => editor._uiManager.rebuild(editor);
     const undo = () => {
       editor.remove();

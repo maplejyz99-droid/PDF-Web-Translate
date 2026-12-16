@@ -1,173 +1,13 @@
-import { translateSelection } from "./deepseek.js";
+import { enableTranslations } from "./translations.js";
+import { enableAnnotations } from "./annotations.js";
 import { parseArxivPdfUrl } from "./pdf-source.js";
 
-const viewer = document.querySelector("#viewer");
-const viewerContainer = document.querySelector("#viewerContainer");
 const toolbar = document.querySelector("#toolbarContainer");
-const trigger = document.querySelector("#pdfsel-trigger");
-const panel = document.querySelector("#pdfsel-panel");
-const result = document.querySelector("#pdfsel-result");
-const closeButton = document.querySelector("#pdfsel-close");
 const nativeButton = document.querySelector("#pdfsel-native");
 const emptyState = document.querySelector("#pdfsel-empty");
 const loadMessage = document.querySelector("#pdfsel-load-message");
 
-let selecting = false;
-let pendingFrame = 0;
-let pickedSelection = null;
-let activeRequest = null;
-
-function isPdfText(node) {
-  const element = node instanceof Element ? node : node?.parentElement;
-  const layer = element?.closest(".textLayer");
-  return layer && viewer.contains(layer);
-}
-
-function readSelection() {
-  const selection = document.getSelection();
-  if (!selection?.rangeCount || selection.isCollapsed) return null;
-  if (!isPdfText(selection.anchorNode) || !isPdfText(selection.focusNode)) return null;
-
-  const text = selection.toString().trim();
-  if (!text) return null;
-
-  const range = selection.getRangeAt(0);
-  const backward = selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset;
-  const viewport = viewerContainer.getBoundingClientRect();
-  const rects = Array.from(range.getClientRects()).filter(
-    (rect) => rect.width > 0 && rect.height > 0 &&
-      rect.bottom > viewport.top && rect.top < viewport.bottom &&
-      rect.right > viewport.left && rect.left < viewport.right,
-  );
-  const anchor = backward ? rects[0] : rects.at(-1);
-  return anchor ? { text, anchor } : null;
-}
-
-function placeNearSelection(element, anchor) {
-  const gap = 8;
-  const minTop = Math.max(gap, toolbar.getBoundingClientRect().bottom + gap);
-  const maxTop = Math.max(minTop, innerHeight - element.offsetHeight - gap);
-  const below = anchor.bottom + gap;
-  const top = below <= maxTop ? below : anchor.top - element.offsetHeight - gap;
-  const left = Math.max(gap, Math.min(anchor.left, innerWidth - element.offsetWidth - gap));
-  element.style.top = `${Math.max(minTop, Math.min(top, maxTop))}px`;
-  element.style.left = `${left}px`;
-}
-
-function dismiss() {
-  if (pendingFrame) {
-    cancelAnimationFrame(pendingFrame);
-    pendingFrame = 0;
-  }
-  activeRequest?.abort();
-  activeRequest = null;
-  pickedSelection = null;
-  trigger.hidden = true;
-  panel.hidden = true;
-  result.textContent = "";
-}
-
-function queueSelectionRefresh() {
-  if (selecting || !panel.hidden || pendingFrame) return;
-  pendingFrame = requestAnimationFrame(() => {
-    pendingFrame = 0;
-    if (selecting || !panel.hidden) return;
-
-    pickedSelection = readSelection();
-    trigger.hidden = !pickedSelection;
-    if (pickedSelection) placeNearSelection(trigger, pickedSelection.anchor);
-  });
-}
-
-async function translatePickedSelection() {
-  if (!panel.hidden) return;
-  const selection = pickedSelection ?? readSelection();
-  if (!selection) return;
-
-  const request = new AbortController();
-  activeRequest = request;
-  trigger.hidden = true;
-  panel.hidden = false;
-  result.textContent = "正在翻译…";
-  result.scrollTop = 0;
-  placeNearSelection(panel, selection.anchor);
-  closeButton.focus({ preventScroll: true });
-
-  try {
-    const translation = await translateSelection(selection.text, request.signal);
-    if (activeRequest === request) result.textContent = translation;
-  } catch (error) {
-    if (activeRequest === request) {
-      result.textContent = error instanceof Error ? error.message : "翻译失败。请重试。";
-    }
-  } finally {
-    if (activeRequest === request) {
-      activeRequest = null;
-      placeNearSelection(panel, selection.anchor);
-    }
-  }
-}
-
-document.addEventListener("pointerdown", (event) => {
-  if (event.button !== 0 || trigger.contains(event.target) || panel.contains(event.target)) return;
-  selecting = viewer.contains(event.target);
-  dismiss();
-}, true);
-
-document.addEventListener("pointerup", () => {
-  if (!selecting) return;
-  selecting = false;
-  queueSelectionRefresh();
-}, true);
-
-document.addEventListener("pointercancel", () => {
-  selecting = false;
-}, true);
-
-window.addEventListener("blur", () => {
-  selecting = false;
-});
-document.addEventListener("selectionchange", queueSelectionRefresh);
-viewerContainer.addEventListener("scroll", dismiss, { passive: true });
-window.addEventListener("resize", dismiss);
-
-trigger.addEventListener("pointerdown", (event) => event.preventDefault());
-trigger.addEventListener("click", () => void translatePickedSelection());
-
-function closeTranslation() {
-  dismiss();
-  viewerContainer.focus({ preventScroll: true });
-}
-
-closeButton.addEventListener("click", closeTranslation);
-document.addEventListener("keydown", (event) => {
-  // PDF.js uses the browser's Save shortcut to download the PDF.
-  if (
-    event.metaKey !== event.ctrlKey && !event.altKey && !event.shiftKey &&
-    event.key.toLowerCase() === "s"
-  ) {
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    return;
-  }
-
-  if (event.key === "Escape" && (!panel.hidden || !trigger.hidden)) {
-    event.preventDefault();
-    event.stopPropagation();
-    closeTranslation();
-    return;
-  }
-  if (
-    event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey &&
-    event.code === "KeyT" && !event.repeat && panel.hidden && readSelection()
-  ) {
-    event.preventDefault();
-    void translatePickedSelection();
-  }
-}, true);
-
 document.querySelector("#pdfsel-settings").addEventListener("click", () => {
-  dismiss();
   void chrome.runtime.openOptionsPage();
 });
 
@@ -258,7 +98,7 @@ async function openInNativeReader() {
 
 nativeButton.addEventListener("click", () => void openInNativeReader());
 
-async function openDocument(application) {
+async function openDocument(application, openBytes) {
   const params = new URL(location.href).searchParams;
   const source = parseArxivPdfUrl(params.get("source"));
   if (source) {
@@ -292,7 +132,7 @@ async function openDocument(application) {
       application.initialBookmark = originalUrl.hash.slice(1);
       application.setTitleUsingUrl(originalUrl.href);
     }
-    await application.open({ data: bytes });
+    await openBytes(bytes);
   } catch {
     await openInNativeReader();
   }
@@ -304,10 +144,11 @@ document.addEventListener("webviewerloaded", () => {
   window.PDFViewerApplicationOptions.set("enableScripting", false);
   void application.initializedPromise.then(() => {
     enableEditorHoverMenus(application.eventBus);
+    enableTranslations(application);
+    const openBytes = enableAnnotations(application);
     application.eventBus.on("pagesinit", () => {
       emptyState.hidden = true;
-      dismiss();
     });
-    return openDocument(application);
+    return openDocument(application, openBytes);
   });
 }, { once: true });

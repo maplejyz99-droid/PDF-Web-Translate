@@ -1,11 +1,55 @@
 import { API_KEY_SETTING } from "./deepseek.js";
 import { PDF_MIME_TYPE } from "./pdf-source.js";
+import { TIMINGS_KEY, medianFirst } from "./timings.js";
 
 const apiForm = document.querySelector("#api-settings");
 const keyInput = document.querySelector("#api-key");
 const saveKey = document.querySelector("#save-key");
 const clearKey = document.querySelector("#clear-key");
 const keyStatus = document.querySelector("#key-status");
+
+const timings = document.querySelector("#timings");
+const summary = document.querySelector("#timing-summary");
+const timingStatus = document.querySelector("#timing-status");
+const clearTimings = document.querySelector("#clear-timings");
+const rows = document.querySelector("#timing-rows");
+const kinds = { api: "翻译", retry: "重译", cache: "缓存", error: "失败" };
+
+function showTimings(history = []) {
+  const median = medianFirst(history);
+  summary.textContent = median == null ? "" : `首字中位数 ${median} ms`;
+  timingStatus.textContent = history.length ? "" : "还没有翻译记录。";
+  clearTimings.disabled = !history.length;
+  rows.closest(".timing-scroll").hidden = !history.length;
+  rows.replaceChildren(...history.map(({ kind, wait, first, total }) => {
+    const tr = document.createElement("tr");
+    const local = first == null ? null : first - (wait ?? 0);
+    for (const value of [kinds[kind], local, wait, first, total]) {
+      const cell = tr.insertCell();
+      cell.textContent = value ?? "—";
+    }
+    return tr;
+  }));
+}
+
+if (chrome.extension.inIncognitoContext) {
+  timings.hidden = true;
+} else {
+  // Do not read settings or the API key when just the history changes.
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && TIMINGS_KEY in changes) showTimings(changes[TIMINGS_KEY].newValue);
+  });
+  clearTimings.addEventListener("click", async () => {
+    try {
+      await navigator.locks.request(TIMINGS_KEY, () => chrome.storage.local.remove(TIMINGS_KEY));
+    } catch {
+      timingStatus.textContent = "清空失败，请重试。";
+    }
+  });
+  chrome.storage.local.get(TIMINGS_KEY).then(data => showTimings(data[TIMINGS_KEY])).catch(() => {
+    timingStatus.textContent = "无法读取耗时记录。";
+  });
+}
 
 async function saveApiKey(key) {
   keyInput.disabled = true;
