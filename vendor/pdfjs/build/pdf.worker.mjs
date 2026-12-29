@@ -36011,6 +36011,12 @@ class PartialEvaluator {
           descent: font.descent,
           vertical: font.vertical
         };
+        // PDF selection translator: retain TeX font roles for layout hints only.
+        // Never change the native text stream used by search and copy.
+        const texFont = /(?:^|\+)(txexs|txsys|cmsy\d+|cmex\d+)$/i.exec(font.name);
+        if (texFont) {
+          textContent.styles[loadedName].texFont = texFont[1].toLowerCase();
+        }
         if (self.options.fontExtraProperties && font.systemFontInfo) {
           const style = textContent.styles[loadedName];
           style.fontSubstitution = font.systemFontInfo.css;

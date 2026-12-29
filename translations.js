@@ -1,8 +1,10 @@
 import { API_KEY_SETTING, createTranslator, isTerm } from "./deepseek.js";
 import { saveTiming, startTiming } from "./timings.js";
+import { createRenderer } from "./math.js";
+import { captureOriginals } from "./math-layout.js";
 import {
-  capturePin, choosePosition, intersection, locate, projectPin,
-  readSelection, readingArea, resizeRect, samePassage,
+  capturePin, choosePosition, intersection, locate, pinAnchor, pinRect,
+  measureColumns, readSelection, readingArea, resizeRect, samePassage,
 } from "./placement.js";
 
 const SOURCE_COLORS = ["#13a378", "#8760df", "#e18621", "#228ed2", "#dc5781", "#799b24"];
@@ -25,7 +27,6 @@ function makeSourceMark({ number, lines }, color) {
 }
 
 function position(element, rect) {
-  element.style.visibility = "visible";
   element.style.left = `${rect.left}px`;
   element.style.top = `${rect.top}px`;
   element.style.maxHeight = `${rect.bottom - rect.top}px`;
@@ -65,13 +66,14 @@ export function enableTranslations({ eventBus, pdfViewer }) {
   let current = null;
   let active = null;
   let picked = null;
+  let endpoints = null;
   let selecting = null;
   let pendingFrame = 0;
   let nextZ = 100;
 
   function activate(card) {
-    if (card) card.panel.style.zIndex = ++nextZ;
     if (active === card) return;
+    if (card) card.panel.style.zIndex = ++nextZ;
     for (const item of [active, card]) {
       if (!item) continue;
       item.panel.classList.toggle("is-active", item === card);
@@ -94,6 +96,7 @@ export function enableTranslations({ eventBus, pdfViewer }) {
   }
 
   function sourceAt(event) {
+    if (!cards.size) return null;
     const layer = event.target.closest(".textLayer");
     if (!layer || pdfViewer.annotationEditorMode > 0 || event.target.closest("a, button, .editToolbar")) return null;
     const page = Number(layer.closest(".page")?.dataset.pageNumber);
@@ -126,7 +129,7 @@ export function enableTranslations({ eventBus, pdfViewer }) {
     for (const item of visible) {
       const { card, rect } = item;
       card.stack = null;
-      if (!card.next.hidden) card.next.hidden = true;
+      item.covered = false;
       if (card.dragging || rect.top < item.clipped.top || rect.left < item.clipped.left) continue;
       const group = [item];
       for (let i = groups.length - 1; i >= 0; i--) {
@@ -142,13 +145,33 @@ export function enableTranslations({ eventBus, pdfViewer }) {
       if (group.length < 2) continue;
       const stack = group.map(item => item.card);
       const front = stack.reduce((a, b) => Number(a.panel.style.zIndex) > Number(b.panel.style.zIndex) ? a : b);
-      for (const [index, card] of stack.entries()) {
+      for (const [index, item] of group.entries()) {
+        const { card } = item;
         card.stack = stack;
-        card.next.hidden = false;
-        card.next.textContent = `${index + 1}/${stack.length}`;
-        card.panel.style.visibility = card === front ? "visible" : "hidden";
+        const label = `${index + 1}/${stack.length}`;
+        if (card.next.textContent !== label) card.next.textContent = label;
+        item.covered = card !== front;
       }
     }
+    for (const { card, covered } of visible) {
+      const visibility = covered ? "hidden" : "visible";
+      if (card.panel.style.visibility !== visibility) card.panel.style.visibility = visibility;
+      if (card.next.hidden === !!card.stack) card.next.hidden = !card.stack;
+    }
+  }
+
+  function placeTrigger(area, occupied) {
+    const target = locate(picked, pdfViewer, area, true);
+    if (!target.visible) {
+      trigger.hidden = true;
+      return;
+    }
+    const width = Math.min(66, area.right - area.left);
+    const height = Math.min(34, area.bottom - area.top);
+    trigger.style.width = `${width}px`;
+    position(trigger, choosePosition(area, target, width, height, occupied, null, true));
+    trigger.style.visibility = "visible";
+    if (trigger.hidden) trigger.hidden = false;
   }
 
   function place() {
@@ -157,47 +180,56 @@ export function enableTranslations({ eventBus, pdfViewer }) {
     const area = readingArea(container, toolbar);
     const width = Math.max(1, area.right - area.left);
     const height = Math.max(1, area.bottom - area.top);
-    const target = picked && !selecting && locate(picked, pdfViewer, area);
-    if (target) {
-      trigger.hidden = !target.visible;
-      trigger.style.maxWidth = `${width}px`;
+    const occupied = [], visible = [], hidden = [], nearby = [];
+    function prepare(card) {
+      const w = Math.min(card.size?.width ?? 352, width);
+      const limit = Math.min(height, card.size?.height ?? card.autoLimit ?? 380);
+      let anchor;
+      if (card.pinPoint) {
+        // Even at the document's bottom, the tallest possible rectangle
+        // contains every shorter one. Distant pins need no card DOM reads.
+        anchor = pinAnchor(pdfViewer, card.pinPoint, w, area, container);
+        if (!anchor || !intersection(pinRect(anchor, w, limit), area)) {
+          hidden.push(card);
+          return;
+        }
+      }
+      nearby.push({ card, w, limit, anchor });
     }
-    // Apply all size changes before reading text heights. Writing positions
-    // between measurements would force one layout per moving card.
-    const cardWidth = card => Math.min(card.size?.width ?? 352, width);
-    for (const card of cards) {
-      card.panel.style.width = `${cardWidth(card)}px`;
-      card.panel.style.height = card.size ? `${Math.min(card.size.height, height)}px` : "";
+    // Only the floating card needs to avoid the existing pins.
+    for (const card of cards) if (card !== current) prepare(card);
+    if (current) prepare(current);
+    // Batch size writes before measuring any content.
+    for (const { card, w, limit } of nearby) {
+      card.panel.style.width = `${w}px`;
+      card.panel.style.height = card.size ? `${limit}px` : "";
     }
-    const occupied = [], visible = [], hidden = [];
-    function measure(card) {
-      const { header, result, message, size, pinPoint } = card;
-      const w = cardWidth(card);
-      const h = Math.min(height, size?.height ??
-        Math.min(card.autoLimit ?? 380, header.offsetHeight + result.scrollHeight + message.scrollHeight + 2));
-      const rect = pinPoint
-        ? projectPin(pdfViewer, pinPoint, w, h, area, container)
-        : choosePosition(area, locate(card.selection, pdfViewer, area), w, h, card.manual ? [] : occupied, card.manual);
+    for (const { card, w, limit, anchor } of nearby) {
+      const { header, result, message, size } = card;
+      const h = size ? limit : Math.min(limit, header.offsetHeight + result.scrollHeight + message.scrollHeight + 2);
+      const held = !card.dragging && card.held;
+      const fixed = held || card.manual;
+      const available = held ? Math.min(h, Math.max(94, area.bottom - held.y)) : h;
+      const rect = anchor
+        ? pinRect(anchor, w, h)
+        : choosePosition(area, locate(card.selection, pdfViewer, area), w, available, fixed ? [] : occupied, fixed);
       const clipped = rect && intersection(rect, area);
       if (!clipped) {
         hidden.push(card);
-        return;
+        continue;
       }
       occupied.push(clipped);
       visible.push({ card, rect, clipped });
     }
-    // Only the floating card needs to avoid the existing pins.
-    for (const card of cards) if (card !== current) measure(card);
-    if (current) measure(current);
 
-    if (target?.visible) {
-      position(trigger, choosePosition(area, target, trigger.offsetWidth, Math.min(42, height), occupied, null, true));
-    }
+    if (picked && !selecting) placeTrigger(area, occupied);
     for (const card of hidden) {
+      card.occupied = null;
       card.stack = null;
-      card.panel.style.visibility = "hidden";
+      if (card.panel.style.visibility !== "hidden") card.panel.style.visibility = "hidden";
     }
     for (const { card, rect, clipped } of visible) {
+      card.occupied = clipped;
       const { panel, pinPoint } = card;
       position(panel, rect);
       // Clip a moving card at the reading area's edges, especially the toolbar.
@@ -215,14 +247,31 @@ export function enableTranslations({ eventBus, pdfViewer }) {
 
   function hideTrigger() {
     picked = null;
-    trigger.hidden = true;
+    endpoints = null;
+    if (!trigger.hidden) trigger.hidden = true;
   }
 
   function updateSelection() {
     if (selecting || current || !pdfViewer.pdfDocument) return;
+    const selection = document.getSelection();
+    if (!selection?.rangeCount || selection.isCollapsed || pdfViewer.annotationEditorMode > 0) {
+      hideTrigger();
+      return;
+    }
+    // The same drag can finish with both pointerup and selectionchange.
+    // Save the endpoints, not the live Range that Chromium may mutate.
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+    if (endpoints && endpoints.anchorNode === anchorNode && endpoints.anchorOffset === anchorOffset &&
+        endpoints.focusNode === focusNode && endpoints.focusOffset === focusOffset) return;
     picked = readSelection(pdfViewer, viewer);
-    if (!picked) trigger.hidden = true;
-    schedule();
+    if (!picked) {
+      hideTrigger();
+      return;
+    }
+    endpoints = { anchorNode, anchorOffset, focusNode, focusOffset };
+    // Pin geometry is already known. Showing a small button shouldn't force
+    // every open card to remeasure its contents, or wait a second frame.
+    placeTrigger(readingArea(container, toolbar), [...cards].map(c => c.occupied).filter(Boolean));
   }
 
   function remove(card) {
@@ -302,6 +351,21 @@ export function enableTranslations({ eventBus, pdfViewer }) {
       schedule();
     }
 
+    // A long streaming answer can change sides as it grows. Keep the
+    // buttons stationary from pointer entry until the pointer leaves.
+    const controls = panel.querySelector(".pdfsel-actions");
+    const hold = () => {
+      if (card.held) return;
+      const { left: x, top: y } = panel.getBoundingClientRect();
+      card.held = { x, y };
+    };
+    controls.addEventListener("pointerenter", hold);
+    controls.addEventListener("pointerdown", hold);
+    controls.addEventListener("pointerleave", () => {
+      card.held = null;
+      if (card === current && !card.manual) schedule();
+    });
+
     let drag;
     panel.addEventListener("pointerdown", event => {
       if (event.button !== 0 || drag) return;
@@ -357,7 +421,7 @@ export function enableTranslations({ eventBus, pdfViewer }) {
     clearTimeout(card.feedback);
     card.message.textContent = text;
     card.message.hidden = !text;
-    if (temporary) card.feedback = setTimeout(() => feedback(card, ""), 1400);
+    if (temporary) card.feedback = setTimeout(() => feedback(card, card.warning), 1400);
     schedule();
   }
 
@@ -369,11 +433,11 @@ export function enableTranslations({ eventBus, pdfViewer }) {
     const previous = card.translation;
     feedback(card, "");
     retry.disabled = copy.disabled = true;
-    result.textContent = "";
+    const render = createRenderer(result, card.originals);
     if (refresh) result.scrollTop = 0;
     result.setAttribute("aria-busy", "true");
     panel.classList.add("is-loading");
-    let latest = "", success = false;
+    let latest = "", success = false, shared = false, suspect = false;
     let marksQueued = false;
     function queueMarks() {
       if (marksQueued || refresh) return;
@@ -388,7 +452,7 @@ export function enableTranslations({ eventBus, pdfViewer }) {
     const paint = () => {
       card.paint = 0;
       if (signal.aborted) return;
-      result.textContent = latest;
+      if (render(latest).visible) timing.write();
       schedule();
     };
     try {
@@ -398,26 +462,32 @@ export function enableTranslations({ eventBus, pdfViewer }) {
           // Never hold the first readable chunk for a frame. Batch later deltas.
           timing.receive();
           latest = partial;
-          result.textContent = partial;
-          timing.write();
+          if (render(partial).visible) timing.write();
           schedule();
         } else {
           latest = partial;
           if (!card.paint) card.paint = requestAnimationFrame(paint);
         }
       };
-      card.translation = await translate(selection.text, signal, update, refresh, sent => {
+      card.translation = await translate(selection.text, signal, update, refresh, (sent, joined) => {
+        shared = joined;
         timing.request(sent);
         queueMarks();
-      });
+      }, () => { suspect = true; }, selection.layout);
       if (signal.aborted) return;
       if (!latest) update(card.translation); // cache hit
-      else if (result.textContent !== card.translation) result.textContent = card.translation;
+      const { visible, broken } = render(card.translation, true);
+      if (visible) timing.write();
+      card.warning = [
+        suspect && "译文可能遗漏数值或文献引用，请核对原文。",
+        broken && "部分公式未能完整排版，请核对原式。",
+      ].filter(Boolean).join(" ");
+      if (card.warning) feedback(card, card.warning);
       success = true;
     } catch (error) {
       if (signal.aborted) return;
       const message = error instanceof Error ? error.message : "翻译失败，请重试。";
-      result.textContent = previous || latest;
+      createRenderer(result, card.originals)(previous || latest, true);
       feedback(card, previous ? `已保留上次译文。${message}` : message);
     } finally {
       cancelAnimationFrame(card.paint);
@@ -431,7 +501,7 @@ export function enableTranslations({ eventBus, pdfViewer }) {
         retry.disabled = false;
         copy.disabled = !card.translation;
         schedule();
-        void saveTiming(row);
+        if (!shared) void saveTiming(row);
       }
     }
   }
@@ -463,7 +533,11 @@ export function enableTranslations({ eventBus, pdfViewer }) {
     };
     // Start storage lookup before DOM setup. The fetch callback queues the
     // source mark only after the browser has accepted the network request.
+    card.originals = [];
+    card.result.addEventListener("toggle", schedule, true);
     void run(card, false, timing);
+    measureColumns(selection, pdfViewer);
+    card.originals.push(...captureOriginals(selection, pdfViewer));
     pdfViewer.clearSelection();
     const term = isTerm(selection.text);
     const heading = panel.querySelector("h2");
@@ -487,12 +561,18 @@ export function enableTranslations({ eventBus, pdfViewer }) {
     card.pin.addEventListener("click", () => pin(card, !card.pinPoint));
     card.retry.addEventListener("click", () => void run(card, true));
     card.copy.addEventListener("click", async () => {
+      if (card.copy.hasAttribute("aria-busy")) return;
+      const text = card.translation;
+      card.copy.setAttribute("aria-busy", "true");
+      let message;
       try {
-        await copyText(card.translation);
-        feedback(card, "已复制译文", true);
+        await copyText(text);
+        message = "已复制译文";
       } catch {
-        feedback(card, "复制失败，请手动选中译文复制。", true);
+        message = "复制失败，请手动选中译文复制。";
       }
+      card.copy.removeAttribute("aria-busy");
+      if (cards.has(card) && !card.request && card.translation === text) feedback(card, message, true);
     });
     enableGeometry(card);
     current = card;
@@ -506,24 +586,47 @@ export function enableTranslations({ eventBus, pdfViewer }) {
 
   document.addEventListener("pointerdown", event => {
     if (event.button !== 0 || event.target.closest(".pdfsel-float")) return;
-    activate(null);
     // Leave zoom, sidebar controls and scrollbars available during translation.
-    if (!viewer.contains(event.target)) return;
+    if (!viewer.contains(event.target)) {
+      activate(null);
+      return;
+    }
     const source = sourceAt(event);
-    selecting = { source, x: event.clientX, y: event.clientY };
+    activate(null);
+    // Dragging from inside an existing selection otherwise starts a native
+    // text drag. Leave modifier-based selection and PDF editing untouched.
+    const plain = event.pointerType === "mouse" && !event.shiftKey && !event.ctrlKey && !event.metaKey &&
+      !event.altKey && pdfViewer.annotationEditorMode <= 0 &&
+      !event.target.closest("a, button, .editToolbar, .grab-to-pan-grab, .pdfPresentationMode");
+    const start = plain && event.target.closest(".textLayer span[dir]");
+    if (start && !document.getSelection()?.isCollapsed) {
+      pdfViewer.clearSelection();
+    }
+    selecting = { source, start, x: event.clientX, y: event.clientY };
     hideTrigger();
     if (current !== source) remove(current);
   }, true);
   document.addEventListener("pointerup", event => {
-    if (!selecting) return;
-    const { source, x, y } = selecting;
+    if (!selecting || event.button !== 0) return;
+    const { source, start, x, y } = selecting;
     selecting = null;
-    if (!document.getSelection()?.isCollapsed) {
+    const selection = document.getSelection();
+    const moved = Math.hypot(event.clientX - x, event.clientY - y) >= 5;
+    // A fractional glyph boundary can make Chromium move a collapsed caret
+    // all the way across the drag. Only recover a failed text-to-text drag.
+    if (start?.isConnected && moved && selection?.isCollapsed && pdfViewer.annotationEditorMode <= 0 &&
+        event.target.closest(".textLayer span[dir]")?.contains(selection.focusNode)) {
+      const from = document.caretPositionFromPoint(x, y);
+      if (from && start.contains(from.offsetNode)) {
+        selection.setBaseAndExtent(from.offsetNode, from.offset, selection.focusNode, selection.focusOffset);
+      }
+    }
+    if (selection && !selection.isCollapsed) {
       remove(current);
-    } else if (source && cards.has(source) && Math.hypot(event.clientX - x, event.clientY - y) < 5) {
+    } else if (source && cards.has(source) && !moved) {
       activate(source);
     }
-    requestAnimationFrame(updateSelection);
+    updateSelection();
   }, true);
   document.addEventListener("pointercancel", () => selecting = null, true);
   window.addEventListener("blur", () => selecting = null);

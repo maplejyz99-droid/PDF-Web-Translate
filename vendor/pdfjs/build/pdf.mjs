@@ -3495,6 +3495,13 @@ class AnnotationEditorUIManager {
             layer.addOrRebuild(deserializedEditor);
             if (editor.localAnnotationId) {
               delete deserializedEditor.isClone;
+              // A restored text highlight must let drags reach the text layer,
+              // just like a new one after switching back to reading mode.
+              if (this.getMode() === AnnotationEditorType.NONE &&
+                  deserializedEditor.mode === AnnotationEditorType.HIGHLIGHT &&
+                  !deserializedEditor.div.classList.contains("free")) {
+                deserializedEditor.disableEditing();
+              }
               this._eventBus.dispatch("pdfselannotationrestored", { source: this, editor: deserializedEditor });
             }
           }
@@ -16040,6 +16047,9 @@ class TextLayer {
     textDiv.setAttribute("role", "presentation");
     textDiv.textContent = geom.str;
     textDiv.dir = geom.dir;
+    if (style.texFont) {
+      textDiv.dataset.texFont = style.texFont;
+    }
     if (this.#fontInspectorEnabled) {
       textDiv.dataset.fontName = style.fontSubstitutionLoadedName || geom.fontName;
     }
@@ -27763,7 +27773,6 @@ class AnnotationEditorLayer {
   #textLayer = null;
   #textSelectionAC = null;
   #textLayerDblClickAC = null;
-  #lastPointerDownTimestamp = -1;
   #uiManager;
   static _initialized = false;
   static #editorTypes = new Map([FreeTextEditor, InkEditor, StampEditor, HighlightEditor, SignatureEditor].map(type => [type._editorType, type]));
@@ -27916,19 +27925,11 @@ class AnnotationEditorLayer {
     if (this.#textLayer && !this.#textLayerDblClickAC) {
       this.#textLayerDblClickAC = new AbortController();
       const signal = this.#uiManager.combinedSignal(this.#textLayerDblClickAC);
-      this.#textLayer.div.addEventListener("pointerdown", e => {
-        const DBL_CLICK_THRESHOLD = 500;
-        const {
-          clientX,
-          clientY,
-          timeStamp
-        } = e;
-        const lastPointerDownTimestamp = this.#lastPointerDownTimestamp;
-        if (timeStamp - lastPointerDownTimestamp > DBL_CLICK_THRESHOLD) {
-          this.#lastPointerDownTimestamp = timeStamp;
-          return;
-        }
-        this.#lastPointerDownTimestamp = -1;
+      // Two quick drags can be far apart. Only a real double click should
+      // enter an editor, and plain text pages need no editor hit testing.
+      this.#textLayer.div.addEventListener("dblclick", e => {
+        if (this.isEmpty || e.button !== 0) return;
+        const { clientX, clientY } = e;
         const {
           classList
         } = this.div;
@@ -27952,6 +27953,7 @@ class AnnotationEditorLayer {
         const editor = this.#editors.get(id);
         if (editor?.annotationElementId === null) {
           stopEvent(e);
+          document.getSelection()?.removeAllRanges();
           editor.dblclick(e);
         }
       }, {

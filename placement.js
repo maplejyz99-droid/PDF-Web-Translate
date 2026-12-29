@@ -1,3 +1,5 @@
+import { mathLayout, recordRun } from "./math-layout.js";
+
 const GAP = 10;
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
@@ -66,19 +68,44 @@ export function intersection(a, b) {
 // A cross-page range includes canvases and links. Measure just the text runs.
 // Chromium's glyph rectangles can extend into the previous/next line, so clip
 // partial words to the same PDF.js line box used for full runs.
-function* selectedRuns(range, spans) {
-  for (const span of spans) {
-    if (!range.intersectsNode(span)) continue;
+function* selectedSpans(range, layer) {
+  // A double click normally touches one span. Start there, even on pages
+  // with thousands of math glyphs nested inside markedContent elements.
+  const spanOf = node => (node instanceof Element ? node : node.parentElement)?.closest("span[dir]");
+  const first = spanOf(range.startContainer);
+  const last = spanOf(range.endContainer);
+  if (!first || !layer.contains(first)) {
+    for (const span of layer.querySelectorAll("span[dir]")) {
+      if (range.intersectsNode(span)) yield span;
+    }
+    return;
+  }
+  yield first;
+  if (first === last) return;
+  const walker = document.createTreeWalker(layer, NodeFilter.SHOW_ELEMENT);
+  walker.currentNode = first;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!node.matches("span[dir]")) continue;
+    if (!range.intersectsNode(node)) break;
+    yield node;
+    if (node === last) break;
+  }
+}
+
+function* selectedRuns(range, layer, runs) {
+  for (const span of selectedSpans(range, layer)) {
     const box = span.getBoundingClientRect();
     const first = span.contains(range.startContainer);
     const last = span.contains(range.endContainer);
     if (!first && !last) {
+      if (runs) recordRun(runs, span.textContent, box, span.dataset.texFont);
       yield box;
       continue;
     }
     const part = range.cloneRange();
     if (!first) part.setStart(span, 0);
     if (!last) part.setEnd(span, span.childNodes.length);
+    if (runs) recordRun(runs, part.toString(), box, span.dataset.texFont);
     for (const rect of part.getClientRects()) {
       const clipped = intersection(rect, box);
       if (clipped) yield clipped;
@@ -116,6 +143,7 @@ export function readSelection(pdfViewer, viewer) {
   if (!text) return null;
   const backward = selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset;
   const pages = [];
+  const hints = [];
   // Capture geometry once per selection. Never re-scan text on scroll.
   for (let number = start; number <= end; number++) {
     const page = pdfViewer.getPageView(number - 1)?.div;
@@ -123,20 +151,42 @@ export function readSelection(pdfViewer, viewer) {
     const layer = page.querySelector(".textLayer");
     if (!layer) continue;
     const box = pageBox(page);
-    const spans = layer.querySelectorAll("span[dir]");
-    const passage = measurePassage(selectedRuns(range, spans), box, backward);
+    const runs = text.length <= 4000 && !pdfViewer.pagesRotation ? [] : null;
+    const passage = measurePassage(selectedRuns(range, layer, runs), box, backward);
     if (!passage) continue;
-    let column = passage.bounds;
-    const stride = Math.max(1, Math.ceil(spans.length / 200));
-    for (let i = 0; i < spans.length; i += stride) {
-      const line = spans[i].getBoundingClientRect();
-      if (line.width > 0 && line.height > 0) column = union(column, relative(line, box));
-    }
-    pages.push({ number, ...passage, column });
+    const math = runs && mathLayout(runs);
+    if (math?.hints) hints.push(math.hints);
+    const equations = math?.equations.map(eq => ({ label: eq.label, value: eq.value, ...relative(eq, box) }));
+    pages.push({ number, ...passage, column: passage.bounds, equations });
   }
   if (!pages.length) return null;
   if (backward) pages.reverse();
-  return { text, pages, rotation: pdfViewer.pagesRotation };
+  return { text, pages, backward, rotation: pdfViewer.pagesRotation, layout: hints.join("\n").slice(0, 1800) };
+}
+
+// Only a full card needs the page margins. Cache normalized bounds for the
+// lifetime of this text layer and discard them when PDF.js rebuilds it.
+const columns = new WeakMap();
+export function measureColumns(selection, pdfViewer) {
+  for (const part of selection.pages) {
+    const page = pdfViewer.getPageView(part.number - 1)?.div;
+    const layer = page?.querySelector(".textLayer");
+    if (!layer || !page.clientWidth || !page.clientHeight) continue;
+    let entry = columns.get(layer);
+    if (!entry || entry.rotation !== pdfViewer.pagesRotation || entry.first !== layer.firstChild) {
+      const spans = layer.querySelectorAll("span[dir]");
+      const stride = Math.max(1, Math.ceil(spans.length / 200));
+      const box = pageBox(page);
+      let column;
+      for (let i = 0; i < spans.length; i += stride) {
+        const line = spans[i].getBoundingClientRect();
+        if (line.width > 0 && line.height > 0) column = union(column, relative(line, box));
+      }
+      entry = { column, rotation: pdfViewer.pagesRotation, first: layer.firstChild };
+      columns.set(layer, entry);
+    }
+    if (entry.column) part.column = union(part.bounds, entry.column);
+  }
 }
 
 // Equal strings share the translation cache, but each occurrence owns its mark.
@@ -150,9 +200,9 @@ export function samePassage(a, b) {
   });
 }
 
-export function locate(selection, pdfViewer, area) {
+export function locate(selection, pdfViewer, area, atFocus = false) {
   let bounds, edge, offscreen, column, pageNumber;
-  for (const part of selection.pages) {
+  for (const part of atFocus ? selection.pages.toReversed() : selection.pages) {
     const page = pdfViewer.getPageView(part.number - 1)?.div;
     if (!page?.isConnected || !page.clientWidth) continue;
     const box = pageBox(page);
@@ -167,7 +217,7 @@ export function locate(selection, pdfViewer, area) {
     edge ??= intersection(absolute(part.edge, box, rotation), area) ?? visible;
   }
   const anchor = bounds ?? offscreen ?? area;
-  return { bounds: anchor, edge: edge ?? anchor, column, pageNumber, visible: !!bounds };
+  return { bounds: anchor, edge: edge ?? anchor, column, pageNumber, visible: !!bounds, backward: selection.backward };
 }
 
 // Pin the edge closest to the paper. A card in the left gutter should expand
@@ -183,7 +233,7 @@ export function capturePin(pdfViewer, number, rect) {
   return { number, point: relative(point, box), fromRight, rotation: pdfViewer.pagesRotation };
 }
 
-export function projectPin(pdfViewer, pin, width, height, area, container) {
+export function pinAnchor(pdfViewer, pin, width, area, container) {
   const page = pdfViewer.getPageView(pin.number - 1)?.div;
   if (!page?.isConnected || !page.clientWidth || !page.clientHeight) return null;
   const point = absolute(pin.point, pageBox(page), pdfViewer.pagesRotation - pin.rotation);
@@ -193,8 +243,18 @@ export function projectPin(pdfViewer, pin, width, height, area, container) {
   const maxY = Math.max(0, container.scrollHeight - container.clientHeight);
   const dx = container.scrollLeft, dy = container.scrollTop;
   const left = clamp(point.left - (pin.fromRight ? width : 0), area.left - dx, area.right + maxX - dx - width);
-  const top = clamp(point.top, area.top - dy, area.bottom + maxY - dy - height);
+  return { left, top: Math.max(point.top, area.top - dy), limit: area.bottom + maxY - dy };
+}
+
+export function pinRect(anchor, width, height) {
+  const { left, limit } = anchor;
+  const top = Math.min(anchor.top, limit - height);
   return { left, top, right: left + width, bottom: top + height };
+}
+
+export function projectPin(pdfViewer, pin, width, height, area, container) {
+  const anchor = pinAnchor(pdfViewer, pin, width, area, container);
+  return anchor && pinRect(anchor, width, height);
 }
 
 // Resize from the chosen edges, keeping their opposites stationary. Partially
@@ -246,8 +306,10 @@ export function choosePosition(area, anchor, width, height, occupied = [], fixed
   if (fixed) {
     test(fixed.x, fixed.y);
   } else if (trigger) {
-    test(edge.left, edge.bottom + 6);
-    test(edge.left, edge.top - height - 6, height, 1);
+    // Keep the action near the end of a long drag, in either direction.
+    const x = anchor.backward ? edge.left : Math.max(edge.left, edge.right - width);
+    test(x, edge.bottom + 6);
+    test(x, edge.top - height - 6, height, 1);
     test(edge.right + GAP, edge.top, height, 2);
     test(edge.left - width - GAP, edge.top, height, 3);
   } else {

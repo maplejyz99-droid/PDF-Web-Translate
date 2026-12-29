@@ -142,6 +142,9 @@ document.addEventListener("webviewerloaded", () => {
   const application = window.PDFViewerApplication;
   window.PDFViewerApplicationOptions.set("defaultUrl", "");
   window.PDFViewerApplicationOptions.set("enableScripting", false);
+  // Chromium already paints the live selection. Avoid rebuilding a second
+  // page-size SVG clip path on every mouse move.
+  window.PDFViewerApplicationOptions.set("enableSelectionRendering", false);
   void application.initializedPromise.then(() => {
     enableEditorHoverMenus(application.eventBus);
     enableTranslations(application);

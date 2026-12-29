@@ -13630,10 +13630,12 @@ class TextLayerBuilder {
     this.#selectionChangeAC = new AbortController();
     const signal = globalAbortSignal ? AbortSignal.any([this.#selectionChangeAC.signal, globalAbortSignal]) : this.#selectionChangeAC.signal;
     const reset = (end, textLayer) => {
-      textLayer.append(end);
-      end.style.width = "";
-      end.style.height = "";
-      textLayer.classList.remove("selecting");
+      // Avoid moving an already-positioned sentinel on every pointerup.
+      // In Chromium this includes clicks in the translator's card controls.
+      if (textLayer.lastChild !== end) textLayer.append(end);
+      if (end.style.width) end.style.width = "";
+      if (end.style.height) end.style.height = "";
+      if (textLayer.classList.contains("selecting")) textLayer.classList.remove("selecting");
     };
     let isPointerDown = false;
     document.addEventListener("pointerdown", () => {

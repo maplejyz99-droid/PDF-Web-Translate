@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  capturePin, choosePosition, intersection, locate, measurePassage, projectPin, resizeRect, samePassage,
+  capturePin, choosePosition, intersection, locate, measureColumns, measurePassage, pinAnchor, pinRect,
+  projectPin, resizeRect, samePassage,
 } from "../placement.js";
 
 const area = { left: 8, right: 1352, top: 40, bottom: 812 };
@@ -79,6 +80,57 @@ test("a second translation uses the remaining margin", () => {
   inside(area, second);
   assert.equal(first.left, second.left);
   assert.ok(second.top > first.bottom || second.bottom < first.top);
+});
+
+test("the translation button stays by the end of a drag in both directions", () => {
+  const forward = choosePosition(area, anchor, 66, 34, [], null, true);
+  const reverse = choosePosition(area, { ...anchor, backward: true }, 66, 34, [], null, true);
+  assert.equal(forward.right, edge.right);
+  assert.equal(reverse.left, edge.left);
+  for (const rect of [forward, reverse]) {
+    inside(area, rect);
+    assert.equal(intersection(rect, bounds), null);
+  }
+});
+
+test("cross-page button tracks the focus page while a new card stays with the start page", () => {
+  const box = { left: 0.3, top: 0.35, right: 0.7, bottom: 0.42 };
+  const pages = [1, 2].map(number => ({ number, bounds: box, edge: box, column: box }));
+  const viewer = {
+    pagesRotation: 0,
+    getPageView: index => ({ div: {
+      isConnected: true, clientLeft: 0, clientTop: 0, clientWidth: 450, clientHeight: 310,
+      getBoundingClientRect: () => ({ left: 180, top: 50 + index * 322 }),
+    } }),
+  };
+  for (const backward of [true, false]) {
+    const selection = { rotation: 0, pages: backward ? pages.toReversed() : pages, backward };
+    assert.equal(locate(selection, viewer, area, true).pageNumber, backward ? 1 : 2);
+    assert.equal(locate(selection, viewer, area).pageNumber, backward ? 2 : 1);
+  }
+});
+
+test("card margins are sampled once per text layer and invalidate on rotation or replacement", () => {
+  const { viewer, page } = paper();
+  let reads = 0;
+  const span = { getBoundingClientRect() {
+    reads++;
+    return { left: 360, top: 150, right: 760, bottom: 190, width: 400, height: 40 };
+  } };
+  const layer = { firstChild: span, querySelectorAll: () => Array(800).fill(span) };
+  page.querySelector = () => layer;
+  const part = { number: 1, bounds: { left: 0.35, top: 0.4, right: 0.8, bottom: 0.45 } };
+  const read = () => measureColumns({ pages: [part] }, viewer);
+  read();
+  assert.deepEqual(part.column, { left: 0.2, top: 0.1, right: 0.8, bottom: 0.45 });
+  read();
+  assert.equal(reads, 200);
+  viewer.pagesRotation = 90;
+  read();
+  assert.equal(reads, 400);
+  layer.firstChild = {};
+  read();
+  assert.equal(reads, 600);
 });
 
 test("never use off-screen space below a PDF, even when dragged or adjacent to a pinned card", () => {
@@ -162,6 +214,24 @@ test("pinned left and right margins keep their inner edge on zoom", () => {
   assert.equal(b.left, 1100);
   viewer.pagesRotation = 90;
   assert.equal(projectPin(viewer, left, 360, 200, area, port).right, 1100);
+});
+
+test("a maximum-height pin bounds all visible results, including dragged pins near the last page", () => {
+  const { viewer, port } = paper();
+  const end = port.scrollHeight - port.clientHeight;
+  for (const top of [90, 850, 5000, end + 850]) {
+    const pin = capturePin(viewer, 1, { left: 100, right: 452, top });
+    for (port.scrollTop of [0, 200, 5000, end - 75, end]) {
+      const anchor = pinAnchor(viewer, pin, 352, area, port);
+      const large = pinRect(anchor, 352, 380);
+      for (const h of [90, 158, 300, 380]) {
+        const small = pinRect(anchor, 352, h);
+        assert.ok(large.top <= small.top && large.bottom >= small.bottom);
+        if (intersection(small, area)) assert.ok(intersection(large, area));
+      }
+    }
+    port.scrollTop = 0;
+  }
 });
 
 test("resize from each edge and corner keeps the opposite edge stable", () => {
