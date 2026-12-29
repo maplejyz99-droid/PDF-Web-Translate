@@ -4,9 +4,9 @@
 
 [**下载 v0.3.2 安装包**](https://github.com/maplejyz99-droid/PDF-Web-Translate/releases/download/v0.3.2/PDF-Web-Translate-v0.3.2.zip) · [安装与升级](#安装与升级) · [划词翻译](#划词翻译) · [单页对照](#单页对照) · [公式与表格](#公式与表格) · [数据与隐私](#数据与隐私)
 
-![在 Cra 中翻译 MiniMax-M4 第 31 页，左侧保留图 14，绿色高亮的英文图注与右侧第 1 段中文对应](docs/screenshots/page-translation.png)
+![在 Cra 中选中 Scaled Dot-Product Attention 查看中文释义，点击「翻译此页」，再依次点击右栏的两段译文和公式，左侧高亮随之切换](docs/screenshots/reading-demo.gif)
 
-**单页对照** · 点击右侧的中文图注，左侧会高亮对应的英文，图内标签保留原样。[查看 MiniMax-M4 第 31 页](https://arxiv.org/pdf/2612.11484v1#page=31)
+**17 秒操作演示** · 在 [Attention Is All You Need 第 4 页](https://arxiv.org/pdf/1706.03762v7#page=4) 查一个术语，再翻译当前页。点击右栏的译文或公式，左侧会高亮对应的原文。
 
 ## 安装与升级
 
@@ -46,6 +46,10 @@
 浮窗优先使用当前可见范围内的留白，长译文可以在框内滚动。滚动、缩放或改变窗口大小会保留译文和正在进行的请求。使用键盘时，按 `Tab` 移到卡片右下角，用方向键调整大小，按回车恢复自动大小。
 
 ### 单页对照
+
+![在 Cra 中翻译 MiniMax-M4 第 31 页，左侧保留图 14，绿色高亮的英文图注与右侧第 1 段中文对应](docs/screenshots/page-translation.png)
+
+点击右侧的中文图注，左侧会高亮对应的英文，图内标签保留原样。[查看 MiniMax-M4 第 31 页](https://arxiv.org/pdf/2612.11484v1#page=31)
 
 1. 打开可选中文字的 PDF，确认工具栏页码，点「翻译此页」。窄窗口会显示翻译图标。右侧显示页码、已完成段数和该页的译文。
 2. 阅读时可独立滚动右栏。在左侧滚动时，右栏会跟随当前页的阅读位置。双栏论文优先按左栏再右栏排列，点一下目标栏的正文可以切换对照位置。
