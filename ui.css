@@ -13,6 +13,29 @@
   user-select: text;
 }
 
+/* When the pointer overshoots a line, Chromium otherwise hits the
+   endOfContent backdrop and can move the selection to the previous line.
+   Empty generated content keeps native drag feedback, copy and range boxes. */
+@media (hover: hover) {
+  #viewer .textLayer:not(.highlighting) span[data-pdfsel-end]::after {
+    content: "";
+    position: absolute;
+    inset: -.11em auto -.11em calc(100% - min(.17em, 3px));
+    width: clamp(64px, 5em, 110px);
+    /* Subtract the text itself from the distance to the next column.
+       Account for PDF.js's horizontal font scaling, including on zoom. */
+    max-width: max(0px, calc(var(--pdfsel-room, 10000px) * var(--text-scale-factor) / var(--scale-x) - 100% - .18em));
+    user-select: text;
+  }
+
+  /* A short final line can end far from the preceding line's right edge.
+     Only extend across the remaining blank space during the native drag.
+     The column cap above and the text layer's clip still apply. */
+  #viewer .textLayer.selecting:not(.highlighting) span[data-pdfsel-end]::after {
+    width: 100vw;
+  }
+}
+
 @media (forced-colors: none) {
   #viewer .textLayer:not(.selectionRendering) span::selection {
     background-color: rgb(30 104 245 / 24%);
@@ -355,14 +378,14 @@
   font-size: 16px;
 }
 
-.pdfsel-result :is(.pdfsel-inline, .pdfsel-equation) {
+:is(.pdfsel-result, .pdfsel-paragraph) :is(.pdfsel-inline, .pdfsel-equation) {
   white-space: normal;
   overflow-wrap: normal;
   direction: ltr;
   unicode-bidi: isolate;
 }
 
-.pdfsel-result .katex {
+:is(.pdfsel-result, .pdfsel-paragraph) .katex {
   font-size: 1.08em;
 }
 

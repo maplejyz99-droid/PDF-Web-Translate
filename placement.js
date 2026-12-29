@@ -31,7 +31,7 @@ function union(a, b) {
   };
 }
 
-function pageBox(page) {
+export function pageBox(page) {
   const box = page.getBoundingClientRect();
   const left = box.left + page.clientLeft;
   const top = box.top + page.clientTop;
@@ -47,7 +47,7 @@ function relative(rect, box) {
   };
 }
 
-function absolute(rect, box, rotation) {
+export function absolute(rect, box, rotation) {
   for (let i = (rotation + 360) % 360; i > 0; i -= 90) {
     rect = { left: 1 - rect.bottom, right: 1 - rect.top, top: rect.left, bottom: rect.right };
   }

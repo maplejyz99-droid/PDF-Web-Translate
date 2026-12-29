@@ -20,7 +20,7 @@
 
       <form class="settings-card" id="api-settings">
         <label for="api-key">DeepSeek API Key</label>
-        <p id="api-help">密钥保存在本机的扩展设置中。点击翻译时，选区文本会发送到 DeepSeek。</p>
+        <p id="api-help">密钥保存在本机的扩展设置中。划词翻译发送选区文字，点「翻译此页」只发送当前页提取的段落和排版线索。翻页不会自动请求 DeepSeek。</p>
         <input id="api-key" name="api-key" type="password" spellcheck="false"
           autocomplete="off" autocapitalize="none" aria-describedby="api-help" disabled>
         <div class="settings-actions">
@@ -45,7 +45,7 @@
       </section>
 
       <details class="settings-card timing-card" id="timings">
-        <summary>翻译耗时<span id="timing-summary"></span></summary>
+        <summary>划词翻译耗时<span id="timing-summary"></span></summary>
         <p>首字从点击翻译计到首段有效文字写入浮窗。等待包含网络传输和模型响应，本地包含发请求前的准备和收到首段后的写入。</p>
         <p id="timing-status" role="status"></p>
         <div class="timing-scroll" hidden>

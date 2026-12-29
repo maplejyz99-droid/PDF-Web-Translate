@@ -1,0 +1,174 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { pageParagraphs } from "../page-layout.js";
+import { batches, extractPage, pageDecoder, translatePage } from "../page-translation.js";
+
+const viewport = { width: 600, height: 800, transform: [1, 0, 0, -1, 0, 800] };
+const text = (str, x, y, width = 205, height = 10) => ({
+  str, width, height, transform: [height, 0, 0, height, x, 800 - y], fontName: "body",
+});
+const content = items => ({ items, styles: { body: { ascent: .8 } } });
+const blocks = items => pageParagraphs(content(items), viewport);
+const signal = new AbortController().signal;
+const paragraph = id => ({ id, kind: "body", text: "Paragraph " + id, layout: "" });
+const fakePage = items => ({
+  rotate: 90,
+  getTextContent: async () => content(items),
+  getViewport: params => {
+    assert.deepEqual(params, { rotation: 0, scale: 1 });
+    return viewport;
+  },
+});
+
+test("only extract the requested page, even when navigation races getPage", async () => {
+  let current = 4;
+  const calls = [];
+  const pdf = {
+    numPages: 12,
+    async getPage(n) {
+      calls.push(n);
+      current++;
+      return fakePage([text("Only the fourth page.", 60, 200)]);
+    },
+  };
+  const result = await extractPage(pdf, current, signal);
+  assert.deepEqual([result.width, result.height, result.total], [600, 800, 1]);
+  assert.equal(current, 5);
+  assert.deepEqual(calls, [4]);
+  assert.equal(result.number, 4);
+  assert.equal(result.rotation, 90);
+  assert.equal(result.blocks[0].text, "Only the fourth page.");
+  assert.equal(result.blocks[0].bounds.left, .1);
+  assert.equal(result.blocks[0].bounds.top, .24);
+  for (const invalid of [0, -1, 13, 3.5]) {
+    await assert.rejects(extractPage(pdf, invalid, signal), /当前页/);
+  }
+  assert.deepEqual(calls, [4]);
+});
+
+test("no text, oversized pages and aborted extraction cannot start page translation", async () => {
+  const pdf = items => ({ numPages: 1, getPage: async () => fakePage(items) });
+  await assert.rejects(extractPage(pdf([text("1", 300, 776)]), 1, signal), /没有可翻译/);
+  await assert.rejects(extractPage(pdf([text("text".repeat(1000), 20, 100)]), 1, signal), /过多/);
+  const stop = new AbortController();
+  const pending = extractPage(pdf([text("test", 20, 100)]), 1, stop.signal);
+  stop.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+});
+
+test("two-column paper reads down the left column first and skips a vertical stamp", () => {
+  const items = [text("1 Introduction", 80, 75, 410, 14)];
+  for (const y of [110, 122, 134, 146]) {
+    items.push(text("Left column material " + y, 60, y, 228));
+    items.push(text("Right column material " + y, 310, y, 225));
+  }
+  items.push({ ...text("Arxiv margin stamp", 10, 440), transform: [0, 10, -10, 0, 10, 440] });
+  const rows = blocks(items);
+  assert.deepEqual(rows.map(r => r.kind), ["heading", "body", "body"]);
+  assert.equal(rows[1].lines.length, 4);
+  assert.match(rows[1].text, /^Left[\s\S]+146$/);
+  assert.match(rows[2].text, /^Right[\s\S]+146$/);
+  assert.ok(rows[1].bounds.right < rows[2].bounds.left);
+});
+
+test("a numbered equation stays in the PDF, while identifiers, numbers and hyphens stay in prose", () => {
+  const rows = blocks([
+    text("The self-", 80, 100), text("attention layer uses 3, 5 and 9 tokens.", 80, 112),
+    text("a = b", 250, 148, 52), text("(9)", 512, 148, 15),
+    text("Table 1: Test errors.", 80, 181), text("model", 91, 220, 32), text("12.3", 210, 220, 25),
+    text("Next paragraph.", 80, 262),
+  ]);
+  assert.deepEqual(rows.map(r => r.kind), ["body", "formula", "caption", "body"]);
+  assert.match(rows[0].text, /self-\nattention/);
+  assert.equal(rows[1].label, "(9)");
+  assert.deepEqual(batches(rows)[0].map(r => r.id), [1, 3, 4]);
+});
+
+test("streaming markers split across SSE packets never leak into translated text", () => {
+  const data = [1, 3].map(paragraph), final = [], updates = [];
+  const decode = pageDecoder(data, (b, value, done) => {
+    updates.push(value);
+    if (done) final.push([b.id, value]);
+  });
+  const answer = "@@1@@第一段\r\n@@3@@第二段 \\(x_i\\)";
+  for (let n = 1; n <= answer.length; n++) decode(answer.slice(0, n));
+  decode(answer, true);
+  assert.deepEqual(final, [[1, "第一段"], [3, "第二段 \\(x_i\\)"]]);
+  assert(!updates.some(s => s.includes("@")));
+});
+
+test("several streamed groups of markers commit each paragraph once, even with gaps and indentation", () => {
+  const ids = [1, 2, 4, 6, 9, 10, 11, 16];
+  const answer = ids.map(id => "  @@" + id + "@@\t段落" + id).join("\r\n");
+  for (const chunk of [1, 7, 30, 61, 120]) {
+    const result = [];
+    const decode = pageDecoder(ids.map(paragraph), (b, value, done) => {
+      assert(!value.includes("@"));
+      if (done) result.push([b.id, value]);
+    });
+    for (let i = chunk; i < answer.length; i += chunk) decode(answer.slice(0, i));
+    decode(answer, true);
+    assert.deepEqual(result, ids.map(id => [id, "段落" + id]));
+  }
+});
+
+test("incomplete trailing markers cannot turn an interrupted response into a completed page", () => {
+  const finished = [];
+  const decode = pageDecoder([1, 3].map(paragraph), (b, v, done) => {
+    if (done) finished.push(b.id);
+  });
+  const text = "@@1@@甲\n@@3@@乙\n@@4@";
+  decode(text);
+  assert.throws(() => decode(text, true), /编号/);
+  assert.deepEqual(finished, [1]);
+});
+
+test("reject missing, duplicated, reordered and empty replies before committing the wrong paragraph", () => {
+  for (const raw of ["@@1@@甲", "@@1@@甲\n@@1@@乙", "@@2@@乙\n@@1@@甲", "@@1@@甲@@2@@乙", "@@1@@\n@@2@@乙", "甲乙"]) {
+    const done = [];
+    const decode = pageDecoder([1, 2].map(paragraph), (b, value, final) => { if (final) done.push(b.id); });
+    assert.throws(() => decode(raw, true), /编号/);
+    assert.deepEqual(done, []);
+  }
+});
+
+test("send only text and layout, skip completed rows on retry, keep at most two batches in flight", async () => {
+  const rows = Array.from({ length: 22 }, (_, i) => paragraph(i + 1));
+  rows[0].done = true;
+  rows[1].kind = "formula";
+  Object.assign(rows[2], { text: "token", layout: "x_{i}", lines: [1], value: "partial" });
+  let peak = 0, running = 0;
+  const calls = [], results = [];
+  const send = async (instructions, body, signal, update) => {
+    const data = JSON.parse(body);
+    assert.match(instructions, /token/);
+    calls.push(...data);
+    peak = Math.max(peak, ++running);
+    await Promise.resolve();
+    running--;
+    const answer = data.map(b => "@@" + b.id + "@@译文" + b.id).join("\n");
+    update(answer);
+    return answer;
+  };
+  await translatePage(rows, signal, (b, value, done) => {
+    if (done) { b.done = true; results.push(b.id); }
+  }, send);
+  assert.equal(peak, 2);
+  assert.equal(calls.length, 20);
+  assert.deepEqual(calls[0], { id: 3, text: "token", math: "x_{i}" });
+  assert.deepEqual(results.sort((a, b) => a - b), rows.slice(2).map(b => b.id));
+  assert.deepEqual(batches(rows), []);
+});
+
+test("stopping mid-stream drops late chunks and prevents queued page requests", async () => {
+  const stop = new AbortController();
+  const rows = Array.from({ length: 18 }, (_, i) => paragraph(i + 1));
+  let sent = 0;
+  await assert.rejects(translatePage(rows, stop.signal, () => assert.fail("stale update"), async (_, body, s, write) => {
+    sent++;
+    await Promise.resolve();
+    stop.abort();
+    write("@@" + JSON.parse(body)[0].id + "@@stale");
+  }), { name: "AbortError" });
+  assert.equal(sent, 2);
+});

@@ -2,6 +2,7 @@ import { API_KEY_SETTING, createTranslator, isTerm } from "./deepseek.js";
 import { saveTiming, startTiming } from "./timings.js";
 import { createRenderer } from "./math.js";
 import { captureOriginals } from "./math-layout.js";
+import { markLineEnds } from "./line-ends.js";
 import {
   capturePin, choosePosition, intersection, locate, pinAnchor, pinRect,
   measureColumns, readSelection, readingArea, resizeRect, samePassage,
@@ -12,7 +13,7 @@ const SVG = "http://www.w3.org/2000/svg";
 
 // One filled path per page keeps overlapping PDF glyph boxes the same shade.
 // The normalised viewBox scales with the paper without any work on scroll.
-function makeSourceMark({ number, lines }, color) {
+export function makeSourceMark({ number, lines }, color) {
   const svg = document.createElementNS(SVG, "svg");
   svg.classList.add("pdfsel-source");
   svg.setAttribute("aria-hidden", "true");
@@ -55,6 +56,7 @@ async function copyText(text) {
 }
 
 export function enableTranslations({ eventBus, pdfViewer }) {
+  eventBus.on("textlayerrendered", markLineEnds);
   const container = document.querySelector("#viewerContainer");
   const viewer = document.querySelector("#viewer");
   const toolbar = document.querySelector("#toolbarContainer");
@@ -585,7 +587,7 @@ export function enableTranslations({ eventBus, pdfViewer }) {
   }
 
   document.addEventListener("pointerdown", event => {
-    if (event.button !== 0 || event.target.closest(".pdfsel-float")) return;
+    if (event.button !== 0 || event.target.closest(".pdfsel-float, .pdfsel-page-badge")) return;
     // Leave zoom, sidebar controls and scrollbars available during translation.
     if (!viewer.contains(event.target)) {
       activate(null);

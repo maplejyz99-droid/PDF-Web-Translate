@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "PDF 划词翻译",
-  "version": "0.2.7",
-  "description": "在 PDF 里选中文字，用 DeepSeek 在选区旁查看中文译文。",
+  "version": "0.3.2",
+  "description": "在 PDF 里用 DeepSeek 划词翻译，或只翻译当前页，在右侧逐段对照阅读。",
   "minimum_chrome_version": "151",
   "icons": {
     "128": "icon.png"

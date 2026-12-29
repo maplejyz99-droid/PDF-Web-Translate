@@ -93,6 +93,11 @@ export async function translateSelection(text, signal, onUpdate = () => {}, onRe
   if (text.length > MAX_SELECTION_LENGTH) {
     throw new Error("选区超过 4,000 个字符。请缩小选区后再翻译。");
   }
+  return streamTranslation(prompt(text, layout), layout ? text + "\n\n【选区排版线索】\n" + layout : text,
+    signal, onUpdate, onRequest);
+}
+
+export async function streamTranslation(system, content, signal, onUpdate, onRequest) {
   const settings = await chrome.storage.local.get(API_KEY_SETTING);
   const apiKey = settings[API_KEY_SETTING];
   if (!apiKey) throw new Error("请在「更多工具」里打开 DeepSeek 设置，填写 API Key。");
@@ -111,8 +116,8 @@ export async function translateSelection(text, signal, onUpdate = () => {}, onRe
         stream: true,
         max_tokens: 4096,
         messages: [
-          { role: "system", content: prompt(text, layout) },
-          { role: "user", content: layout ? text + "\n\n【选区排版线索】\n" + layout : text },
+          { role: "system", content: system },
+          { role: "user", content },
         ],
       }),
       signal: AbortSignal.any([signal, timeout]),

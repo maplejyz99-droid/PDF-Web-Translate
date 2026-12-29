@@ -1,4 +1,5 @@
 import { enableTranslations } from "./translations.js";
+import { enablePageReader } from "./page-reader.js";
 import { enableAnnotations } from "./annotations.js";
 import { parseArxivPdfUrl } from "./pdf-source.js";
 
@@ -145,6 +146,7 @@ document.addEventListener("webviewerloaded", () => {
   // Chromium already paints the live selection. Avoid rebuilding a second
   // page-size SVG clip path on every mouse move.
   window.PDFViewerApplicationOptions.set("enableSelectionRendering", false);
+  void enablePageReader(application);
   void application.initializedPromise.then(() => {
     enableEditorHoverMenus(application.eventBus);
     enableTranslations(application);
