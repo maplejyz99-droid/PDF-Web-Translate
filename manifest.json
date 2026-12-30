@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PDF 划词翻译",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "在 PDF 里用 DeepSeek 划词翻译，或只翻译当前页，在右侧逐段对照阅读。",
   "minimum_chrome_version": "151",
   "icons": {
@@ -11,8 +11,13 @@
     "default_title": "PDF 划词翻译",
     "default_icon": "icon.png"
   },
-  "permissions": ["activeTab", "storage"],
+  "permissions": ["activeTab", "storage", "declarativeNetRequestWithHostAccess"],
   "host_permissions": ["https://api.deepseek.com/*", "https://arxiv.org/*"],
+  "optional_host_permissions": ["https://openreview.net/*"],
+  "web_accessible_resources": [{
+    "resources": ["openreview.html"],
+    "matches": ["https://openreview.net/*"]
+  }],
   "background": {
     "service_worker": "background.js",
     "type": "module"

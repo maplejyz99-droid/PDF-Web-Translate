@@ -199,10 +199,11 @@ export function enableAnnotations(application) {
       void attach(application, uiManager, digests.get(application.pdfLoadingTask));
     }
   });
-  return bytes => {
-    if (chrome.extension.inIncognitoContext) return application.open({ data: bytes });
+  return (bytes, worker) => {
+    const input = { data: bytes, worker };
+    if (chrome.extension.inIncognitoContext) return application.open(input);
     const digest = crypto.subtle.digest("SHA-256", bytes);
-    const opening = application.open({ data: bytes });
+    const opening = application.open(input);
     digests.set(application.pdfLoadingTask, digest);
     return opening;
   };

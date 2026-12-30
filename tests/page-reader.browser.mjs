@@ -18,7 +18,7 @@ try {
   const equation = "BT /F 11 Tf 64 720 Td (Another description about learning.) Tj ET\n" +
     "BT /F 11 Tf 230 664 Td (x = y + z) Tj ET\n" +
     "BT /F 11 Tf 64 610 Td (Second complete paragraph about learning.) Tj ET\n";
-  await writeFile(file, pagesPdf([text, equation]));
+  await writeFile(file, pagesPdf([text, equation, text]));
   browser = await puppeteer.launch({
     executablePath: chrome, enableExtensions: true, headless: true, pipe: true,
     userDataDir: join(temp, "profile"),
@@ -131,6 +131,19 @@ try {
   await go(2);
   await toggle();
   await page.waitForFunction(() => window.release.length === 3);
+  const menu = "#pdfsel-page-menu:popover-open";
+  const jump = async (n, trigger = "#pdfsel-page-title") => {
+    await page.click(trigger);
+    await page.waitForSelector(menu);
+    await page.click(menu + ' [data-page="' + n + '"]');
+    await settle();
+  };
+  const back = async () => { await page.click("#pdfsel-page-back"); await settle(); };
+  await jump(1);
+  assert.equal((await state()).id, 9);
+  assert.equal(await page.evaluate(() => window.aborts), 0);
+  await back();
+  assert.equal(await page.evaluate(() => PDFViewerApplication.page), 2);
   await go(1);
   await page.click(revisit);
   await page.waitForSelector(pending);
@@ -150,6 +163,62 @@ try {
   assert.equal(await page.evaluate(() => window.aborts), 0);
   await go(2);
   await toggle();
+  await settle();
+  await page.click(".pdfsel-preview");
+  await settle();
+  const selected = await state();
+  assert.deepEqual(selected, { id: 2, calls: 3, left: true, right: true });
+  await jump(1);
+  await page.$eval(ninth, el => el.scrollIntoView({ block: "center" }));
+  await page.click(ninth);
+  await settle();
+  const offsets = () => page.evaluate(() => {
+    const list = document.querySelector("#pdfsel-page-list");
+    const row = list.querySelector("[aria-current]");
+    return [document.querySelector("#viewerContainer").scrollTop, list.scrollTop,
+      row && (row.getBoundingClientRect().top - list.getBoundingClientRect().top) / list.clientHeight];
+  });
+  const saved = await offsets();
+  await jump(2);
+  assert.deepEqual(await state(), selected);
+  await back();
+  assert.deepEqual(await state(), { ...expected, calls: 3 });
+  // The one-step return button disappears, changing the height of the list.
+  const restored = await offsets();
+  assert.ok(Math.abs(restored[0] - saved[0]) <= 1);
+  assert.ok(Math.abs(restored[2] - saved[2]) < .005);
+  await page.$eval("#pdfsel-page-list", el => { el.scrollTop = 0; });
+  await page.waitForSelector("#pdfsel-page-sync:not([hidden])");
+  await jump(2);
+  await jump(1);
+  assert.equal((await offsets())[1], 0);
+  await page.click("#pdfsel-page-sync");
+  await settle();
+  assert.deepEqual(await state(), { ...expected, calls: 3 });
+  await page.click("#pdfsel-page-close");
+  await settle();
+  await go(3);
+  const third = await offsets();
+  await jump(2, "#pdfsel-page-history");
+  assert.deepEqual(await state(), selected);
+  await back();
+  assert.equal(await page.evaluate(() => PDFViewerApplication.page), 3);
+  assert.ok(await page.$("#pdfsel-page[hidden]"));
+  assert.ok(Math.abs((await offsets())[0] - third[0]) <= 1);
+  await jump(2, "#pdfsel-page-history");
+  await page.click("#pdfsel-page-title");
+  await page.waitForSelector(menu);
+  await page.keyboard.press("Home");
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.page), "1");
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.page), "2");
+  await page.click("#pdfsel-page-title");
+  assert.equal(await page.$(menu), null);
+  await page.click("#pdfsel-page-title");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.$(menu), null);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "pdfsel-page-title");
+  assert.deepEqual(await state(), selected);
   const zoom = await page.waitForSelector(".pdfsel-page-original button:enabled");
   assert.deepEqual(await page.$$eval(".pdfsel-paragraph", rows =>
     rows.map(el => el.getAttribute("data-index"))), ["01", null, "02"]);

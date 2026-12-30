@@ -35,6 +35,7 @@ See https://github.com/adobe-type-tools/cmap-resources
 
 <!-- This snippet is used in production (included from viewer.html) -->
 <link rel="resource" type="application/l10n" href="locale/locale.json" />
+<script src="../../../review-load.js" type="module"></script>
 <script src="../build/pdf.mjs" type="module"></script>
 
     <link rel="stylesheet" href="viewer.css" />
@@ -360,6 +361,14 @@ See https://github.com/adobe-type-tools/cmap-resources
                   </svg>
                   <span>翻译此页</span>
                 </button>
+                <button id="pdfsel-page-history" class="pdfsel-ui" lang="zh-CN" type="button" hidden
+                  aria-controls="pdfsel-page-menu" aria-expanded="false" title="查看已译页面">
+                  <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+                       stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 2.5h12v15l-6-3.8L4 17.5zM7 8l2 2 4-4"/>
+                  </svg>
+                  <span></span>
+                </button>
                 <div id="editorModeButtons" class="toolbarHorizontalGroup">
                   <div id="signatureProperties" class="toolbarButtonWithContainer" hidden="true">
                     <button
@@ -617,6 +626,7 @@ See https://github.com/adobe-type-tools/cmap-resources
                     <div id="secondaryToolbarButtonContainer" class="menuContainer">
                       <div class="pdfsel-ui" lang="zh-CN">
                         <button type="button" class="pdfsel-menu-button" id="pdfsel-settings">DeepSeek 设置</button>
+                        <button type="button" class="pdfsel-menu-button" id="pdfsel-copy-source" hidden>复制原文链接</button>
                         <button type="button" class="pdfsel-menu-button" id="pdfsel-native" hidden>用浏览器内置阅读器打开</button>
                       </div>
                       <button id="secondaryOpenFile" class="toolbarButton labeled" type="button" tabindex="0" data-l10n-id="pdfjs-open-file-button">
@@ -821,7 +831,7 @@ See https://github.com/adobe-type-tools/cmap-resources
           <div id="pdfsel-page-divider" role="separator" aria-orientation="vertical" aria-label="调整对照区域宽度"
                aria-controls="pdfsel-page" tabindex="0"></div>
           <header>
-            <h2 id="pdfsel-page-title"></h2>
+            <h2><button id="pdfsel-page-title" type="button" aria-controls="pdfsel-page-menu" aria-expanded="false"></button></h2>
             <span id="pdfsel-page-status" role="status"></span>
             <button id="pdfsel-page-action" type="button" hidden></button>
             <button id="pdfsel-page-close" type="button" title="收起译文" aria-label="收起译文">
@@ -830,11 +840,14 @@ See https://github.com/adobe-type-tools/cmap-resources
             </button>
           </header>
           <button id="pdfsel-page-return" type="button" hidden></button>
+          <button id="pdfsel-page-back" type="button" hidden></button>
           <button id="pdfsel-page-pending" type="button" title="查看正在翻译的页面" hidden></button>
           <button id="pdfsel-page-fit" type="button" hidden>原文适合宽度</button>
           <div id="pdfsel-page-note" role="status" hidden></div>
           <div id="pdfsel-page-list" aria-label="分段译文"></div>
+          <button id="pdfsel-page-sync" type="button" hidden></button>
         </aside>
+        <nav class="pdfsel-ui" id="pdfsel-page-menu" popover aria-label="当前文档的已译页面" lang="zh-CN"></nav>
       </div>
       <!-- mainContainer -->
 
@@ -1305,8 +1318,12 @@ See https://github.com/adobe-type-tools/cmap-resources
       </section>
     </template>
     <div class="pdfsel-ui pdfsel-float pdfsel-notice" role="status" id="pdfsel-notice" hidden></div>
+    <div id="pdfsel-loading" class="pdfsel-ui" role="status" lang="zh-CN" hidden>
+      <span class="visuallyHidden">正在读取 OpenReview 论文…</span>
+    </div>
     <section id="pdfsel-empty" class="pdfsel-ui pdfsel-float pdfsel-empty" lang="zh-CN" hidden>
       <p id="pdfsel-load-message" role="status"></p>
+      <a id="pdfsel-review-forum" class="pdfsel-secondary" target="_blank" rel="noopener noreferrer" hidden>前往论文详情页</a>
       <button type="button" id="pdfsel-open-file" class="pdfsel-primary">打开本地 PDF</button>
     </section>
   </body>

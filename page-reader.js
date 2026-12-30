@@ -6,6 +6,7 @@ import { makeSourceMark, mountSourceMark } from "./source-mark.js";
 import { streamPaint } from "./stream-paint.js";
 import { splitView } from "./page-split.js";
 import { readingPosition } from "./page-position.js";
+import { pageMenu, paperPosition, restorePaper } from "./page-navigation.js";
 import { extractPage, translatePage } from "./page-translation.js";
 import { isOriginal } from "./page-layout.js";
 import { originalRow, renderOriginals, originalControls } from "./page-originals.js";
@@ -47,11 +48,29 @@ export async function enablePageReader(application) {
   const action = control("action"), note = control("note");
   const position = readingPosition(list, () => split?.resizing);
   const originals = originalControls(list, container, position);
-  const pending = control("pending");
+  const pending = control("pending"), previous = control("back"), sync = control("sync");
   split = splitView(panel, application, reconcile);
   const cache = new Map();
+  const updateMenu = pageMenu({ menu: control("menu"), history: control("history"), title, cache, jump });
+  let origin, jumpFrame, scrollFrame;
   // One job owns the network. The pane can be closed or showing any cached page.
   let entry, running, rows = [], mark, followFrame, ignoreScroll = false, cancelPaint;
+  const visibility = new IntersectionObserver(changes => {
+    const row = rows[entry?.active?.id - 1]?.row;
+    if (!row || panel.hidden || !changes.some(change => change.target === row)) return;
+    const box = row.getBoundingClientRect(), port = list.getBoundingClientRect();
+    const above = box.bottom <= port.top + 1;
+    sync.hidden = !above && box.top < port.bottom - 1;
+    if (!sync.hidden) sync.textContent = (above ? "↑ " : "↓ ") + "回到" + rowName(entry.active, row);
+  }, { root: list });
+  function rowName(block, row) {
+    if (block.kind === "formula") return block.label ? "式 " + block.label : "原式";
+    if (block.kind === "table") return "原表";
+    return "第 " + row.dataset.index + " 段";
+  }
+  sync.addEventListener("click", () => {
+    if (entry?.active) position.select(entry.active.id);
+  });
 
   // PDF.js clears foreign children on page reset. Reuse the same button
   // when the page is painted again, including while the pane is closed.
@@ -91,6 +110,8 @@ export async function enablePageReader(application) {
     const busy = !!running && running.job === entry;
     pending.hidden = !running || busy;
     list.setAttribute("aria-busy", busy);
+    updateMenu(!panel.hidden, panel.hidden ? cached : entry, origin?.paper.number);
+    previous.hidden = !origin || !same;
     if (!entry) {
       title.textContent = status.textContent = note.textContent = back.textContent = "";
       return;
@@ -135,12 +156,22 @@ export async function enablePageReader(application) {
       mark?.svg.remove();
       entry.active = block;
       row.setAttribute("aria-current", "true");
+      visibility.disconnect();
+      sync.hidden = true;
+      visibility.observe(row);
       mark = makeSourceMark({ number: entry.number, lines: block.lines }, "#14a579");
       mark.svg.classList.add("pdfsel-page-mark");
       mount();
     }
     eventBus.dispatch("pdfselpagefocus", { number: entry.number, block, rotation: entry.rotation });
     if (reveal) position.select(block.id);
+  }
+
+  function endScroll() {
+    cancelAnimationFrame(scrollFrame);
+    scrollFrame = requestAnimationFrame(() => {
+      scrollFrame = requestAnimationFrame(() => { ignoreScroll = false; });
+    });
   }
 
   function locate(block, clicked = true) {
@@ -160,7 +191,8 @@ export async function enablePageReader(application) {
     if (rect.left < port.left || rect.right > port.right) {
       container.scrollLeft += rect.left - port.left - Math.max(12, (container.clientWidth - rect.right + rect.left) / 2);
     }
-    requestAnimationFrame(() => requestAnimationFrame(() => { ignoreScroll = false; }));
+    entry.paper = paperPosition(pdfViewer);
+    endScroll();
   }
 
   function follow(initial = false) {
@@ -181,6 +213,7 @@ export async function enablePageReader(application) {
       if (score < distance - 1) { best = block; distance = score; }
     }
     if (best && (best !== entry.active || initial)) activate(best, true);
+    entry.paper = paperPosition(pdfViewer);
   }
 
   for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) {
@@ -206,6 +239,7 @@ export async function enablePageReader(application) {
         event.clientY >= r.top - 1 && event.clientY <= r.bottom + 1;
     }));
     activate(block, true);
+    if (block) entry.paper = paperPosition(pdfViewer);
   });
   function selectRow(event) {
     if (event.target.closest("button")) return;
@@ -239,7 +273,7 @@ export async function enablePageReader(application) {
   }
 
   function reconcile(fitting) {
-    if (!entry?.blocks.length || panel.hidden || !page()?.isConnected) return;
+    if (!entry?.blocks.length || panel.hidden || jumpFrame || !page()?.isConnected) return;
     position.restore();
     if (fitting === entry.number && entry.active && entry.number !== pdfViewer.currentPageNumber) {
       locate(entry.active, false);
@@ -258,6 +292,8 @@ export async function enablePageReader(application) {
   }
 
   function releaseRows() {
+    visibility.disconnect();
+    sync.hidden = true;
     originals.reset();
     position.detach();
     for (const item of rows) item.cancel?.();
@@ -352,7 +388,9 @@ export async function enablePageReader(application) {
   }
 
   function close() {
-    entry.anchor = position.save();
+    remember();
+    origin = null;
+    cancelJump();
     releaseRows();
     split.show(false);
     header();
@@ -368,12 +406,82 @@ export async function enablePageReader(application) {
       void run(pdfViewer.pdfDocument);
     }
   });
+  function remember() {
+    if (!entry || panel.hidden) return;
+    entry.anchor = position.save();
+    if (pdfViewer.currentPageNumber === entry.number) entry.paper = paperPosition(pdfViewer);
+  }
+
+  function cancelJump() {
+    cancelAnimationFrame(jumpFrame);
+    cancelAnimationFrame(scrollFrame);
+    jumpFrame = 0;
+    ignoreScroll = false;
+  }
+
+  // Navigation is cache-only, including returns to an untranslated source
+  // page. Never call run() or stop() from this path.
+  function resume({ job, paper, hidden, active, anchor }) {
+    cancelJump();
+    ignoreScroll = true;
+    split.show(!hidden);
+    entry = job;
+    if (job) {
+      job.active = active;
+      job.anchor = anchor;
+      job.moved = false;
+    }
+    restorePaper(pdfViewer, paper);
+    // PDF.js refits the paper on the next frame when the split changes.
+    jumpFrame = requestAnimationFrame(() => {
+      jumpFrame = requestAnimationFrame(() => {
+        jumpFrame = 0;
+        restorePaper(pdfViewer, paper);
+        position.restore();
+        if (!hidden && entry.number === paper.number) {
+          if (!entry.active) {
+            ignoreScroll = false;
+            follow(true);
+          } else {
+            reconcile();
+          }
+        }
+        endScroll();
+      });
+    });
+    if (hidden) {
+      releaseRows();
+      header();
+      toggle.focus({ preventScroll: true });
+    } else draw();
+  }
+
+  function jump(number) {
+    const target = cache.get(number);
+    if (!target) return;
+    const paper = paperPosition(pdfViewer);
+    if (entry === target && !panel.hidden && number === paper.number) return;
+    remember();
+    origin = { paper, job: entry, active: entry?.active, anchor: entry?.anchor, hidden: panel.hidden };
+    const row = !panel.hidden && entry.number === paper.number && rows[entry.active?.id - 1]?.row;
+    previous.textContent = "↩ 返回第 " + paper.number + " 页" + (row ? " · " + rowName(entry.active, row) : "");
+    resume({ job: target, paper: target.paper ?? { number }, active: target.active, anchor: target.anchor });
+  }
+  previous.addEventListener("click", () => {
+    if (!origin) return;
+    remember();
+    const saved = origin;
+    origin = null;
+    resume(saved);
+  });
   // Only this explicit command chooses a new page. Navigation only changes
   // the button and the return link; it must never start another request.
   function openPage(number) {
     const pdf = pdfViewer.pdfDocument;
     if (!pdf) return;
-    if (entry && !panel.hidden) entry.anchor = position.save();
+    remember();
+    cancelJump();
+    origin = null;
     const cached = cache.get(number);
     if (cached && entry !== cached) cached.moved = true;
     if (!cached) stop();
@@ -405,6 +513,8 @@ export async function enablePageReader(application) {
     header();
   });
   function reset() {
+    cancelJump();
+    origin = null;
     stop();
     releaseRows();
     for (const job of cache.values()) job.badge?.remove();

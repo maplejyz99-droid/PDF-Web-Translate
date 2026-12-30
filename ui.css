@@ -605,6 +605,44 @@
   }
 }
 
+#pdfsel-loading {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  pointer-events: none;
+  z-index: 100;
+  color: var(--pdfsel-accent);
+}
+
+#pdfsel-loading::before {
+  content: "";
+  display: block;
+  width: 28px;
+  height: 28px;
+  border: 3px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-top-color: currentColor;
+  border-right-color: color-mix(in srgb, currentColor 65%, transparent);
+  border-radius: 50%;
+  animation: pdfsel-spin .8s linear infinite, pdfsel-reveal .14s .14s backwards;
+}
+
+@keyframes pdfsel-spin {
+  to { transform: rotate(1turn); }
+}
+
+@keyframes pdfsel-reveal {
+  from { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #pdfsel-loading::before { animation: none; }
+}
+
+@media print {
+  #pdfsel-loading { display: none; }
+}
+
 .pdfsel-empty {
   left: 50%;
   top: 46%;
@@ -619,6 +657,13 @@
 
 .pdfsel-empty p {
   margin: 0 0 12px;
+}
+
+#pdfsel-review-forum {
+  display: inline-block;
+  margin-bottom: 6px;
+  min-height: 0;
+  text-decoration: none;
 }
 
 .pdfsel-menu-button {

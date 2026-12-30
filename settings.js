@@ -1,5 +1,5 @@
 import { API_KEY_SETTING } from "./deepseek.js";
-import { PDF_MIME_TYPE } from "./pdf-source.js";
+import { configureReview, PDF_MIME_TYPE, REVIEW_ACCESS } from "./pdf-source.js";
 import { TIMINGS_KEY, medianFirst } from "./timings.js";
 
 const apiForm = document.querySelector("#api-settings");
@@ -92,11 +92,26 @@ if (chrome.mimeHandler?.getMimeHandlerOptions) {
   const section = document.querySelector("#handler-settings");
   const checkbox = document.querySelector("#handle-pdfs");
   const status = document.querySelector("#handler-status");
+  const review = document.querySelector("#openreview");
+  const message = document.querySelector("#openreview-status");
+  async function syncReview() {
+    review.disabled = !checkbox.checked;
+    try {
+      const granted = await chrome.permissions.contains(REVIEW_ACCESS);
+      if (granted) await configureReview(checkbox.checked);
+      review.checked = granted;
+      message.textContent = checkbox.checked ? "" : "请先启用扩展阅读器。";
+    } catch {
+      review.checked = false;
+      message.textContent = "兼容规则未生效，请重新勾选。";
+    }
+  }
   try {
     const options = await chrome.mimeHandler.getMimeHandlerOptions(PDF_MIME_TYPE);
     checkbox.checked = options.enabled !== false;
     checkbox.disabled = false;
     section.hidden = false;
+    await syncReview();
   } catch {
     section.hidden = false;
     status.textContent = "当前浏览器无法读取 PDF 接管设置。";
@@ -107,12 +122,40 @@ if (chrome.mimeHandler?.getMimeHandlerOptions) {
     checkbox.disabled = true;
     try {
       await chrome.mimeHandler.setMimeHandlerOptions(PDF_MIME_TYPE, { enabled });
+      await syncReview();
       status.textContent = "下次打开 PDF 时生效。";
     } catch {
       checkbox.checked = !enabled;
       status.textContent = "无法更新 PDF 接管设置。请重试。";
     } finally {
       checkbox.disabled = false;
+    }
+  });
+  review.addEventListener("change", async () => {
+    review.disabled = checkbox.disabled = true;
+    try {
+      if (review.checked) {
+        message.textContent = "等待浏览器授权。请在弹窗中允许访问 openreview.net。";
+        if (!await chrome.permissions.request(REVIEW_ACCESS)) {
+          message.textContent = "未授权。你仍可在论文详情页点扩展图标打开。";
+          review.checked = false;
+          return;
+        }
+        message.textContent = "正在启用 OpenReview 兼容模式…";
+        await configureReview(true);
+        message.textContent = "已开启。请从 OpenReview 详情页重新打开 PDF。";
+      } else {
+        await configureReview(false);
+        await chrome.permissions.remove(REVIEW_ACCESS);
+        message.textContent = "已关闭。";
+      }
+    } catch {
+      const granted = await chrome.permissions.contains(REVIEW_ACCESS);
+      review.checked = granted && (await chrome.declarativeNetRequest.getDynamicRules()).some(r => r.id === 1);
+      message.textContent = granted ? "浏览器未能更新兼容规则，请重试。" :
+        "未获得站点授权。请在扩展设置中重试，或从论文详情页点扩展图标打开。";
+    } finally {
+      review.disabled = checkbox.disabled = false;
     }
   });
 }

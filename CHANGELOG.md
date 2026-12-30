@@ -2,6 +2,15 @@
 
 这里按版本记录读者能感受到的变化。部分早期版本合并在后续版本中发布，单独提供安装包的版本见 [GitHub Releases](https://github.com/maplejyz99-droid/PDF-Web-Translate/releases)。
 
+## v0.3.5
+
+- **已译页面导航。** 点击右栏标题或工具栏的「已译 N 页」，按页码、摘要和进度查找页面。支持方向键选择、回车跳转和 `Esc` 收起。回看和返回都不发起新翻译，也不会取消正在进行的翻译。
+- **阅读位置恢复。** 从列表跳转后，点击「返回第 X 页」恢复原文、译文和分栏状态。单独滚动右栏时，可点提示找回对应段落、公式或原表。列表和位置在刷新或关闭文档后清空。
+- **OpenReview 兼容模式。** 支持从论文详情页点击扩展图标打开 PDF。自动处理站内受限链接需单独开启并授予 `openreview.net` 访问权限，网站的登录和真人验证仍然有效。复制原文链接时保留页码，同一浏览器配置中内容相同的 PDF 可恢复本地批注。
+- **加载体验。** 读取 OpenReview 论文时，同时下载文件并准备 PDF 解析器。快速打开时跳过动画，等待时只显示小圆环。读取失败后才显示详情页和本地文件入口，切换文件会中止之前的读取。
+
+[下载 v0.3.5 安装包](https://github.com/maplejyz99-droid/PDF-Web-Translate/releases/download/v0.3.5/PDF-Web-Translate-v0.3.5.zip) · [查看发布说明](https://github.com/maplejyz99-droid/PDF-Web-Translate/releases/tag/v0.3.5) · [与 v0.3.4 的代码差异](https://github.com/maplejyz99-droid/PDF-Web-Translate/compare/v0.3.4...v0.3.5)
+
 ## v0.3.4
 
 - **固定卡片自动避让。** 卡片挡住当前高亮原文时，会收成同色页边标签。窄处只显示图钉，点一下就能在原位置展开，无需重新翻译。

@@ -88,6 +88,135 @@
   cursor: progress;
 }
 
+#pdfsel-page #pdfsel-page-title {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  margin-inline-start: -6px;
+  font: inherit;
+  color: var(--pdfsel-ink);
+}
+
+#pdfsel-page-title::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid var(--pdfsel-accent);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+
+#pdfsel-page-title[aria-expanded=true]::after {
+  transform: translateY(2px) rotate(225deg);
+}
+
+#pdfsel-page-history {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 4px 6px;
+  margin-inline-end: 3px;
+  background: transparent;
+  color: var(--pdfsel-accent);
+  border: none;
+  border-radius: 5px;
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+#pdfsel-page-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 6px;
+  box-sizing: border-box;
+  width: min(350px, 100vw - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--pdfsel-surface);
+  border: 1px solid var(--pdfsel-line);
+  border-radius: 12px;
+  box-shadow: 0 6px 25px #14372e26;
+  font-size: 14px;
+  user-select: none;
+}
+
+#pdfsel-page-menu p {
+  color: var(--pdfsel-muted);
+  font-size: 12px;
+  margin: 5px 10px;
+}
+
+#pdfsel-page-menu button {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 47px;
+  padding: 9px 10px;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  color: var(--pdfsel-ink);
+  line-height: 1.55;
+  text-align: start;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+#pdfsel-page-menu button span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+#pdfsel-page-menu strong, #pdfsel-page-menu small {
+  font-size: 12px;
+  color: var(--pdfsel-accent);
+}
+
+#pdfsel-page-menu button:hover, #pdfsel-page button[aria-expanded=true],
+#pdfsel-page-menu [aria-current], #pdfsel-page-history:is(:hover, [aria-expanded=true]) {
+  background: var(--pdfsel-hover);
+}
+
+#pdfsel-page #pdfsel-page-back {
+  text-align: left;
+  padding: 6px 16px;
+  background: var(--pdfsel-background);
+  border-radius: 0;
+}
+
+#pdfsel-page #pdfsel-page-sync {
+  position: absolute;
+  inset: auto 14px 12px auto;
+  border: 1px solid var(--pdfsel-line);
+  border-radius: 18px;
+  padding: 5px 12px;
+  background: var(--pdfsel-surface);
+  box-shadow: 0 3px 14px #14372e22;
+}
+
+#pdfsel-page :is(#pdfsel-page-sync, #pdfsel-page-back):hover {
+  background: var(--pdfsel-hover);
+}
+
+@media (max-width: 1160px) {
+  #pdfsel-page-history span { display: none; }
+  #pdfsel-page-history { padding-inline: 4px; }
+}
+
+@media (max-width: 520px) {
+  #pdfsel-page-history { margin: 0; padding-inline: 2px; }
+  #toolbarContainer #toolbarViewer:has(#pdfsel-page-history:not([hidden])) #numPages { display: none; }
+}
+
 #pdfsel-page-close {
   display: grid;
   place-items: center;
@@ -467,7 +596,7 @@
 }
 
 @media print {
-  #pdfsel-page:not([hidden]), #pdfsel-page-toggle, .page > .pdfsel-page-badge,
+  #pdfsel-page:not([hidden]), #pdfsel-page-toggle, #pdfsel-page-history, #pdfsel-page-menu, .page > .pdfsel-page-badge,
   .pdfsel-equation-peek, .pdfsel-detail[open] {
     display: none !important;
   }

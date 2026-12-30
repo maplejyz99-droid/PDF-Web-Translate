@@ -2,10 +2,12 @@ import { enableTranslations } from "./translations.js";
 import { enablePageReader } from "./page-reader.js";
 import { enableAnnotations } from "./annotations.js";
 import { parseArxivPdfUrl } from "./pdf-source.js";
+import { reviewLoad } from "./review-load.js";
 
 const toolbar = document.querySelector("#toolbarContainer");
 const nativeButton = document.querySelector("#pdfsel-native");
 const emptyState = document.querySelector("#pdfsel-empty");
+const loading = document.querySelector("#pdfsel-loading");
 const loadMessage = document.querySelector("#pdfsel-load-message");
 
 document.querySelector("#pdfsel-settings").addEventListener("click", () => {
@@ -85,6 +87,7 @@ function enableEditorHoverMenus(eventBus) {
 }
 
 function showLoadMessage(message) {
+  loading.hidden = true;
   loadMessage.textContent = message;
   emptyState.hidden = false;
 }
@@ -99,7 +102,75 @@ async function openInNativeReader() {
 
 nativeButton.addEventListener("click", () => void openInNativeReader());
 
+function prepareReviewWorker() {
+  // Compile PDF.js in parallel with the download. If preloading is unavailable,
+  // leave worker creation to the viewer's normal document-open path.
+  try {
+    const { GlobalWorkerOptions, PDFWorker } = window.pdfjsLib;
+    GlobalWorkerOptions.workerSrc = window.PDFViewerApplicationOptions.get("workerSrc");
+    const worker = new PDFWorker();
+    worker.promise.catch(() => {}); // The download can fail before PDF.js takes over.
+    return worker;
+  } catch {
+    return undefined;
+  }
+}
+
+async function openReview(application, openBytes) {
+  const { source, controller, bytes } = reviewLoad;
+  const copy = document.querySelector("#pdfsel-copy-source");
+  const forum = document.querySelector("#pdfsel-review-forum");
+  const forumUrl = new URL(source);
+  forumUrl.pathname = "/forum";
+  forumUrl.hash = "";
+  forum.href = forumUrl.href;
+  const failed = () => {
+    if (controller.signal.aborted) return;
+    showLoadMessage("无法打开 PDF。请到论文详情页确认访问权限后重试，或打开已下载的文件。");
+    forum.hidden = false;
+  };
+  application.eventBus.on("documenterror", failed, { signal: controller.signal });
+  application.eventBus.on("fileinputchange", () => {
+    controller.abort();
+    forum.hidden = copy.hidden = emptyState.hidden = loading.hidden = true;
+    application.eventBus.on("documenterror", () => showLoadMessage("无法读取本地文件，请重新选择 PDF。"));
+  }, { once: true });
+  let worker = prepareReviewWorker();
+  try {
+    const data = await bytes;
+    controller.signal.throwIfAborted();
+    if (!data) throw new Error("OpenReview PDF unavailable");
+    application.initialBookmark = source.hash.slice(1);
+    application.setTitleUsingUrl(source.href);
+    const opening = openBytes(data, worker);
+    // PDF.js 6.5 treats an external worker as shared. Ours belongs only to this
+    // task and must be destroyed with its transport on close or file change.
+    if (worker && application.pdfLoadingTask) {
+      application.pdfLoadingTask._worker = worker;
+      worker = null;
+    }
+    await opening;
+    if (controller.signal.aborted) return;
+    copy.hidden = false;
+    copy.addEventListener("click", async () => {
+      const url = new URL(source);
+      url.hash = "page=" + application.page;
+      try {
+        await navigator.clipboard.writeText(url.href);
+        copy.textContent = "原文链接已复制";
+      } catch {
+        copy.textContent = "复制失败，请重试";
+      }
+      setTimeout(() => { copy.textContent = "复制原文链接"; }, 1600);
+    }, { signal: controller.signal });
+  } catch {
+    worker?.destroy();
+    if (emptyState.hidden) failed();
+  }
+}
+
 async function openDocument(application, openBytes) {
+  if (reviewLoad) return openReview(application, openBytes);
   const params = new URL(location.href).searchParams;
   const source = parseArxivPdfUrl(params.get("source"));
   if (source) {
@@ -152,7 +223,7 @@ document.addEventListener("webviewerloaded", () => {
     enableTranslations(application);
     const openBytes = enableAnnotations(application);
     application.eventBus.on("pagesinit", () => {
-      emptyState.hidden = true;
+      loading.hidden = emptyState.hidden = true;
     });
     return openDocument(application, openBytes);
   });
