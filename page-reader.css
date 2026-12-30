@@ -111,6 +111,7 @@
 }
 
 #pdfsel-page-list {
+  container-type: size;
   overflow: auto;
   overflow-anchor: none;
   overscroll-behavior: contain;
@@ -133,7 +134,7 @@
 }
 
 .pdfsel-paragraph::before {
-  content: attr(data-seq);
+  content: attr(data-index);
   color: var(--pdfsel-muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
@@ -214,8 +215,75 @@
 }
 
 .pdfsel-preview.enlarged {
-  max-height: 65vh;
+  box-sizing: border-box;
+  max-height: max(42px, 100cqh - 62px);
+  overscroll-behavior-x: contain;
+}
+
+.pdfsel-paragraph[data-kind="formula"] .pdfsel-page-original button {
+  touch-action: none;
+  user-select: none;
+}
+
+#pdfsel-page .pdfsel-page-original button.peeking {
+  background: var(--pdfsel-accent);
+  color: var(--pdfsel-on-accent);
+}
+
+.pdfsel-equation-peek {
+  position: fixed;
+  z-index: 11000;
+  pointer-events: none;
+  box-sizing: border-box;
+  background: white;
+  padding: 12px 15px;
+  box-shadow: 0 5px 28px #14372e33;
+  border: 1px solid #86c9b1;
+  border-radius: 12px;
+}
+
+.pdfsel-equation-peek canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.pdfsel-detail[open] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 56px);
+  max-height: calc(100vh - 56px);
+  padding: 12px;
+  background: var(--pdfsel-surface);
+  color: var(--pdfsel-ink);
+  border: 1px solid var(--pdfsel-line);
+  border-radius: 12px;
+}
+
+.pdfsel-detail button {
+  border-radius: 6px;
+  padding: 4px 10px;
+  border: none;
+  background: var(--pdfsel-hover);
+  color: var(--pdfsel-accent);
+  cursor: pointer;
+}
+
+.pdfsel-detail > div {
+  grid-column: 1 / -1;
+  align-self: stretch;
   overscroll-behavior: contain;
+  overflow: auto;
+  background: white;
+  border-radius: 6px;
+}
+
+.pdfsel-detail canvas {
+  display: block;
+  margin: 6px;
 }
 
 .pdfsel-preview.enlarged + span {
@@ -399,7 +467,8 @@
 }
 
 @media print {
-  #pdfsel-page:not([hidden]), #pdfsel-page-toggle, .page > .pdfsel-page-badge {
-    display: none;
+  #pdfsel-page:not([hidden]), #pdfsel-page-toggle, .page > .pdfsel-page-badge,
+  .pdfsel-equation-peek, .pdfsel-detail[open] {
+    display: none !important;
   }
 }

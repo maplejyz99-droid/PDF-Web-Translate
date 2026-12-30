@@ -8,17 +8,18 @@ import { splitView } from "./page-split.js";
 import { readingPosition } from "./page-position.js";
 import { extractPage, translatePage } from "./page-translation.js";
 import { isOriginal } from "./page-layout.js";
-import { originalRow, renderOriginals } from "./page-originals.js";
+import { originalRow, renderOriginals, originalControls } from "./page-originals.js";
 
 const control = id => document.getElementById("pdfsel-page" + (id ? "-" + id : ""));
 
-function createRow(block, page) {
+function createRow(block, page, index) {
   const row = document.createElement("div"), body = document.createElement("div");
   row.className = "pdfsel-paragraph";
   row.dataset.seq = String(block.id).padStart(2, "0");
   row.dataset.kind = block.kind;
   row.append(body);
   if (isOriginal(block)) return originalRow(block, row, body, page);
+  row.dataset.index = String(index).padStart(2, "0");
   row.setAttribute("role", "button");
   row.tabIndex = 0;
   const render = createRenderer(body);
@@ -44,10 +45,13 @@ export async function enablePageReader(application) {
   const panel = control(), toggle = control("toggle"), list = control("list");
   const title = control("title"), status = control("status"), back = control("return");
   const action = control("action"), note = control("note");
-  const position = readingPosition(list);
+  const position = readingPosition(list, () => split?.resizing);
+  const originals = originalControls(list, container, position);
+  const pending = control("pending");
   split = splitView(panel, application, reconcile);
   const cache = new Map();
-  let entry, controller, rows = [], mark, followFrame, ignoreScroll = false, cancelPaint;
+  // One job owns the network. The pane can be closed or showing any cached page.
+  let entry, running, rows = [], mark, followFrame, ignoreScroll = false, cancelPaint;
 
   // PDF.js clears foreign children on page reset. Reuse the same button
   // when the page is painted again, including while the pane is closed.
@@ -79,11 +83,14 @@ export async function enablePageReader(application) {
     const same = !panel.hidden && number === entry?.number;
     const cached = cache.get(number);
     const label = same ? "收起译文" : !cached ? "翻译此页" : cached.complete ? "查看译文" :
-      cached.error ? "查看进度" : cached === entry && controller ? "翻译中" : "查看原文";
+      cached.error ? "查看进度" : cached === running?.job ? "翻译中" : "查看原文";
     toggle.querySelector("span").textContent = label;
     toggle.title = label + "（第 " + number + " 页）";
     toggle.setAttribute("aria-label", label);
     toggle.setAttribute("aria-expanded", !panel.hidden);
+    const busy = !!running && running.job === entry;
+    pending.hidden = !running || busy;
+    list.setAttribute("aria-busy", busy);
     if (!entry) {
       title.textContent = status.textContent = note.textContent = back.textContent = "";
       return;
@@ -91,17 +98,20 @@ export async function enablePageReader(application) {
     title.textContent = "第 " + entry.number + " 页译文";
     back.hidden = same;
     back.textContent = "原文已到第 " + number + " 页 · 返回第 " + entry.number + " 页";
-    list.setAttribute("aria-busy", !!controller);
     progress();
-    action.hidden = !controller && (!same || !entry.error);
-    action.textContent = controller ? "停止" : entry.settings || "重试";
+    action.hidden = !busy && (!same || !entry.error);
+    action.textContent = busy ? "停止" : entry.settings || "重试";
     note.hidden = !entry.error;
     note.textContent = entry.error || "";
   }
 
   function progress() {
     status.textContent = entry.total ? "已译 " + entry.finished + " / " + entry.total + " 段" :
-      controller ? "提取中" : entry.blocks.length ? "原文" : "";
+      running?.job === entry ? "提取中" : entry.blocks.length ? "原文" : "";
+    if (running && running.job !== entry) {
+      const { number, finished, total } = running.job;
+      pending.textContent = "第 " + number + " 页翻译中" + (total ? " · " + finished + "/" + total : "");
+    }
   }
 
   function page() {
@@ -129,6 +139,7 @@ export async function enablePageReader(application) {
       mark.svg.classList.add("pdfsel-page-mark");
       mount();
     }
+    eventBus.dispatch("pdfselpagefocus", { number: entry.number, block, rotation: entry.rotation });
     if (reveal) position.select(block.id);
   }
 
@@ -206,7 +217,10 @@ export async function enablePageReader(application) {
   panel.addEventListener("keydown", event => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     event.stopPropagation();
-    if (event.key === "Escape") close();
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (!originals.dismiss()) close();
+    }
     if (!event.target.closest("button") && event.target.closest(".pdfsel-paragraph") && ["Enter", " "].includes(event.key)) {
       event.preventDefault();
       selectRow(event);
@@ -226,6 +240,7 @@ export async function enablePageReader(application) {
 
   function reconcile(fitting) {
     if (!entry?.blocks.length || panel.hidden || !page()?.isConnected) return;
+    position.restore();
     if (fitting === entry.number && entry.active && entry.number !== pdfViewer.currentPageNumber) {
       locate(entry.active, false);
     }
@@ -243,13 +258,17 @@ export async function enablePageReader(application) {
   }
 
   function releaseRows() {
+    originals.reset();
     position.detach();
     for (const item of rows) item.cancel?.();
     cancelAnimationFrame(followFrame);
     followFrame = 0;
     cancelPaint?.();
     cancelPaint = null;
-    mark?.svg.remove();
+    if (mark) {
+      mark.svg.remove();
+      eventBus.dispatch("pdfselpagefocus", null);
+    }
     mark = null;
     rows = [];
     list.replaceChildren();
@@ -259,7 +278,8 @@ export async function enablePageReader(application) {
     releaseRows();
     header();
     if (panel.hidden || !entry.blocks.length) return;
-    rows = entry.blocks.map(block => createRow(block, entry));
+    let index = 0;
+    rows = entry.blocks.map(block => createRow(block, entry, isOriginal(block) ? 0 : ++index));
     list.replaceChildren(...rows.map(({ row }) => row));
     position.attach(rows, entry.anchor);
     cancelPaint = renderOriginals(pdfViewer.pdfDocument, entry.number, rows, list);
@@ -268,10 +288,11 @@ export async function enablePageReader(application) {
     if (!split.resizing) reconcile();
   }
 
-  function clearPartial() {
-    for (const block of entry.blocks) {
+  function clearPartial(job) {
+    for (const block of job.blocks) {
       if (!block.done && block.value) {
         block.value = "";
+        if (job !== entry) continue;
         rows[block.id - 1]?.cancel();
         rows[block.id - 1]?.row.querySelector("div").replaceChildren();
       }
@@ -279,19 +300,21 @@ export async function enablePageReader(application) {
   }
 
   function stop() {
-    if (!controller) return;
+    if (!running) return;
+    const { job, controller } = running;
+    running = null;
     controller.abort();
-    controller = null;
-    clearPartial();
-    entry.error = "翻译已停止。重试只会发送未完成的段落。";
+    clearPartial(job);
+    job.error = "翻译已停止。重试只会发送未完成的段落。";
     header();
   }
 
   async function run(pdf) {
-    controller = new AbortController();
+    const controller = new AbortController();
     const { signal } = controller;
     const job = entry;
-    entry.settings = entry.error = "";
+    running = { job, controller };
+    job.settings = job.error = "";
     header();
     try {
       if (!job.blocks.length) {
@@ -299,11 +322,12 @@ export async function enablePageReader(application) {
         signal.throwIfAborted();
         Object.assign(job, result);
       }
-      draw();
+      if (entry === job) draw();
+      else progress();
       await translatePage(job.blocks, signal, (block, value, done) => {
         block.value = value;
         block.done = done;
-        rows[block.id - 1]?.update(value, done);
+        if (entry === job) rows[block.id - 1]?.update(value, done);
         if (done) {
           job.finished++;
           progress();
@@ -319,10 +343,10 @@ export async function enablePageReader(application) {
       job.error = issue.message;
       job.settings = issue.settings;
       // Do not leave malformed or incomplete output looking like a translation.
-      clearPartial();
+      clearPartial(job);
     }
-    if (controller?.signal === signal) {
-      controller = null;
+    if (running?.controller === controller) {
+      running = null;
       header();
     }
   }
@@ -336,10 +360,11 @@ export async function enablePageReader(application) {
   }
   control("close").addEventListener("click", close);
   action.addEventListener("click", () => {
-    if (controller) stop();
+    if (running?.job === entry) stop();
     else if (entry?.settings) void chrome.runtime.openOptionsPage();
     else if (entry?.error && entry.number === pdfViewer.currentPageNumber) {
       entry.anchor = position.save();
+      stop();
       void run(pdfViewer.pdfDocument);
     }
   });
@@ -349,9 +374,9 @@ export async function enablePageReader(application) {
     const pdf = pdfViewer.pdfDocument;
     if (!pdf) return;
     if (entry && !panel.hidden) entry.anchor = position.save();
-    if (entry?.number !== number) stop();
     const cached = cache.get(number);
     if (cached && entry !== cached) cached.moved = true;
+    if (!cached) stop();
     entry = cached ?? { number, blocks: [], finished: 0 };
     cache.set(number, entry);
     split.show(true);
@@ -361,6 +386,11 @@ export async function enablePageReader(application) {
       void run(pdf);
     }
   }
+  pending.addEventListener("click", () => {
+    if (!running) return;
+    pdfViewer.currentPageNumber = running.job.number;
+    openPage(running.job.number);
+  });
   toggle.addEventListener("click", () => {
     const number = pdfViewer.currentPageNumber;
     if (!panel.hidden && entry?.number === number) close();

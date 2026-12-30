@@ -293,6 +293,46 @@
   border-color: color-mix(in srgb, var(--pdfsel-source) 42%, var(--pdfsel-line));
 }
 
+.pdfsel-pin-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 5px;
+  height: 28px;
+  border: 1px solid color-mix(in srgb, var(--pdfsel-source) 48%, white);
+  border-radius: 8px;
+  box-shadow: 0 1px 4px #102c2314;
+  color: color-mix(in srgb, var(--pdfsel-source) 53%, #041a16);
+  background: color-mix(in srgb, var(--pdfsel-source) 10%, white);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pdfsel-pin-note:is(:hover, :focus-visible) {
+  border-color: var(--pdfsel-source);
+  box-shadow: 0 2px 8px #102c2329;
+}
+
+.pdfsel-pin-note svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  transform: rotate(26deg);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.pdfsel-pin-note span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .pdfsel-panel.is-active {
   border-color: var(--pdfsel-source);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--pdfsel-source) 15%, transparent),

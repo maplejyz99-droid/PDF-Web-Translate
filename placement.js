@@ -252,6 +252,41 @@ export function pinRect(anchor, width, height) {
   return { left, top, right: left + width, bottom: top + height };
 }
 
+// Prefer the margin nearest the marked text. Use a pin alone in a narrow
+// gutter. Try both sides before moving a second pin away from its source.
+export function marginNote(area, target, column, y, occupied) {
+  const left = Math.min(target.left, column?.left ?? target.left) - 7;
+  const right = Math.max(target.right, column?.right ?? target.right) + 7;
+  const sides = [
+    { room: left - area.left, x: w => left - w },
+    { room: area.right - right, x: () => right },
+  ].sort((a, b) => b.room - a.room);
+  const height = 28, top = clamp(y, area.top, area.bottom - height);
+  function free(x, t, w) {
+    const rect = { left: x, right: x + w, top: t, bottom: t + height };
+    return t >= area.top && rect.bottom <= area.bottom && x >= area.left && rect.right <= area.right &&
+      !intersection(target, rect) && !occupied.some(r => intersection(r, rect)) ? rect : null;
+  }
+  let fallback = null;
+  const steps = Math.ceil((area.bottom - area.top) / 32);
+  for (let i = 0; i < steps; i++) {
+    for (const t of i ? [top + 32 * i, top - 32 * i] : [top]) {
+      if (t < area.top || t + height > area.bottom) continue;
+      for (const side of sides) {
+        const w = Math.min(136, side.room);
+        if (w < 88) continue;
+        const rect = free(side.x(w), t, w);
+        if (rect) return rect;
+      }
+      // A neighbouring label is more useful than several tiny pins on
+      // the same line. Keep the closest available icon as a last resort.
+      fallback ??= free(area.left, t, 28) ?? free(area.right - 28, t, 28);
+      if (fallback && (sides[0].room < 88 || i >= 2)) return fallback;
+    }
+  }
+  return fallback;
+}
+
 export function projectPin(pdfViewer, pin, width, height, area, container) {
   const anchor = pinAnchor(pdfViewer, pin, width, area, container);
   return anchor && pinRect(anchor, width, height);

@@ -2,13 +2,30 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   capturePin, choosePosition, intersection, locate, measureColumns, measurePassage, pinAnchor, pinRect,
-  projectPin, resizeRect, samePassage,
+  projectPin, resizeRect, samePassage, marginNote,
 } from "../placement.js";
 
 const area = { left: 8, right: 1352, top: 40, bottom: 812 };
 const bounds = { left: 341, right: 944, top: 468, bottom: 621 };
 const edge = { ...bounds, top: 595 };
 const anchor = { bounds, edge };
+
+test("margin pins stay clear of text and other pins, even at either viewport edge", () => {
+  const occupied = [];
+  for (const y of [468, 468, 468, -40, 1100]) {
+    const note = marginNote(area, bounds, bounds, y, occupied);
+    inside(area, note);
+    assert.equal(intersection(note, bounds), null);
+    assert.ok(!occupied.some(r => intersection(note, r)));
+    assert.equal(note.right - note.left, 136);
+    occupied.push(note);
+  }
+  const wide = { ...bounds, left: 50, right: 1314 };
+  const icon = marginNote(area, wide, wide, 480, []);
+  assert.equal(icon.right - icon.left, 28);
+  assert.equal(intersection(icon, wide), null);
+  assert.equal(marginNote(area, area, area, 20, []), null);
+});
 
 function inside(view, rect) {
   assert.ok(rect.left >= view.left && rect.right <= view.right);

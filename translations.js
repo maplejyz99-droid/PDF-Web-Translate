@@ -7,7 +7,7 @@ import { makeSourceMark, mountSourceMark } from "./source-mark.js";
 import { captureOriginals } from "./math-layout.js";
 import { markLineEnds } from "./line-ends.js";
 import {
-  capturePin, choosePosition, intersection, locate, pinAnchor, pinRect,
+  absolute, capturePin, choosePosition, intersection, locate, marginNote, pageBox, pinAnchor, pinRect,
   measureColumns, readSelection, readingArea, samePassage,
 } from "./placement.js";
 
@@ -58,8 +58,18 @@ export function enableTranslations({ eventBus, pdfViewer }) {
   let selecting = null;
   let pendingFrame = 0;
   let nextZ = 100;
+  let focus;
+  eventBus.on("pdfselpagefocus", next => {
+    focus = next;
+    for (const card of cards) card.expandedFor = null;
+    schedule();
+  });
 
   function activate(card) {
+    if (card?.note && !card.note.hidden) {
+      card.expandedFor = focus?.block;
+      schedule();
+    }
     if (active === card) return;
     if (card) card.panel.style.zIndex = ++nextZ;
     for (const item of [active, card]) {
@@ -145,6 +155,34 @@ export function enableTranslations({ eventBus, pdfViewer }) {
     }
   }
 
+  function showNote(card, rect) {
+    if (!card.note) {
+      const note = card.note = document.createElement("button");
+      note.type = "button";
+      note.className = "pdfsel-ui pdfsel-float pdfsel-pin-note";
+      note.style.setProperty("--pdfsel-source", card.color);
+      const label = document.createElement("span");
+      note.append(card.pin.querySelector("svg").cloneNode(true), label);
+      note.addEventListener("click", event => {
+        activate(card);
+        if (!event.detail) requestAnimationFrame(() => card.pin.focus({ preventScroll: true }));
+      });
+      document.body.append(note);
+    }
+    const { note } = card;
+    const first = card.panel.classList.contains("is-term") && card.translation.split("\n")[0];
+    const text = (first || card.selection.text).replace(/\s+/g, " ").slice(0, 55);
+    if (note.lastChild.textContent !== text) {
+      note.lastChild.textContent = text;
+      note.title = "展开固定译文 · " + text;
+      note.setAttribute("aria-label", note.title);
+    }
+    note.hidden = false;
+    note.style.width = rect.right - rect.left + "px";
+    note.lastChild.hidden = rect.right - rect.left < 80;
+    position(note, rect);
+  }
+
   function placeTrigger(area, occupied) {
     const target = locate(picked, pdfViewer, area, true);
     if (!target.visible) {
@@ -165,7 +203,11 @@ export function enableTranslations({ eventBus, pdfViewer }) {
     const area = readingArea(container, toolbar);
     const width = Math.max(1, area.right - area.left);
     const height = Math.max(1, area.bottom - area.top);
-    const occupied = [], visible = [], hidden = [], nearby = [];
+    const occupied = [], visible = [], hidden = [], nearby = [], folded = [];
+    const page = focus && pdfViewer.getPageView(focus.number - 1)?.div;
+    const box = page?.isConnected && pageBox(page);
+    const rotation = box && pdfViewer.pagesRotation + focus.rotation;
+    const target = box && intersection(absolute(focus.block.bounds, box, rotation), area);
     function prepare(card) {
       const w = Math.min(card.size?.width ?? 352, width);
       const limit = Math.min(height, card.size?.height ?? card.autoLimit ?? 380);
@@ -203,17 +245,37 @@ export function enableTranslations({ eventBus, pdfViewer }) {
         hidden.push(card);
         continue;
       }
+      if (target && anchor && !card.dragging && !held && card.expandedFor !== focus.block &&
+          card.pinPoint.number === focus.number && intersection(target, clipped) &&
+          focus.block.lines.some(line => intersection(absolute(line, box, rotation), clipped))) {
+        const source = locate(card.selection, pdfViewer, area);
+        const note = marginNote(area, target, source.column, source.bounds.top - 6, occupied);
+        if (note) {
+          occupied.push(note);
+          folded.push({ card, rect, note });
+          continue;
+        }
+      }
       occupied.push(clipped);
       visible.push({ card, rect, clipped });
     }
 
     if (picked && !selecting) placeTrigger(area, occupied);
     for (const card of hidden) {
+      if (card.note) card.note.hidden = true;
       card.occupied = null;
       card.stack = null;
       if (card.panel.style.visibility !== "hidden") card.panel.style.visibility = "hidden";
     }
+    for (const { card, rect, note } of folded) {
+      card.stack = null;
+      card.occupied = note;
+      position(card.panel, rect);
+      card.panel.style.visibility = "hidden";
+      showNote(card, note);
+    }
     for (const { card, rect, clipped } of visible) {
+      if (card.note) card.note.hidden = true;
       card.occupied = clipped;
       const { panel, pinPoint } = card;
       position(panel, rect);
@@ -267,6 +329,7 @@ export function enableTranslations({ eventBus, pdfViewer }) {
     card.stack = null;
     card.request?.abort();
     clearTimeout(card.feedback);
+    card.note?.remove();
     card.panel.remove();
     schedule();
   }
@@ -394,7 +457,7 @@ export function enableTranslations({ eventBus, pdfViewer }) {
     const timing = startTiming();
     hideTrigger();
     const existing = [...cards].find(card => samePassage(card.selection, selection) &&
-      (card.panel.style.visibility === "visible" || card.stack));
+      (card.panel.style.visibility === "visible" || card.stack || card.note && !card.note.hidden));
     if (existing) {
       pdfViewer.clearSelection();
       activate(existing);
@@ -526,6 +589,7 @@ export function enableTranslations({ eventBus, pdfViewer }) {
       pdfViewer._layerProperties.annotationEditorUIManager?.endCurrentEditing();
       return;
     }
+    if (event.target.closest?.(".pdfsel-detail")) return;
     if (event.key === "Escape" && (current || picked)) {
       event.preventDefault();
       event.stopPropagation();
@@ -562,6 +626,7 @@ export function enableTranslations({ eventBus, pdfViewer }) {
     for (const card of cards) mountMarks(card);
   });
   eventBus.on("pagesdestroy", () => {
+    focus = null;
     selecting = null;
     hideTrigger();
     for (const card of cards) remove(card);

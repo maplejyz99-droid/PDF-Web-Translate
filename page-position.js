@@ -11,7 +11,7 @@ export function restoredTop(anchor, top, height, viewport) {
   return Math.min(top - margin, Math.max(target, top + height + margin - viewport));
 }
 
-export function readingPosition(list) {
+export function readingPosition(list, resizing = () => false) {
   let rows = [], anchor, written = 0;
   const layout = new ResizeObserver(restore);
   function coordinates(row) {
@@ -56,12 +56,14 @@ export function readingPosition(list) {
     written = list.scrollTop;
   }
   function save() {
-    if (Math.abs(written - list.scrollTop) > .5) remember();
+    // Chromium clamps scrollTop when a wider column becomes shorter, even
+    // with overflow-anchor disabled. Don't treat this as a new reading point.
+    if (!resizing() && Math.abs(written - list.scrollTop) > .5) remember();
     return anchor;
   }
   list.addEventListener("scroll", save, { passive: true });
   return {
-    select, save,
+    select, save, restore,
     attach(items, saved) {
       rows = items;
       anchor = saved;

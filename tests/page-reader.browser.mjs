@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { singlePagePdf } from "./pdf-fixture.mjs";
+import { pagesPdf } from "./pdf-fixture.mjs";
 
 const puppeteer = createRequire(import.meta.url)("puppeteer-core");
 const root = resolve(import.meta.dirname, "..");
@@ -15,7 +15,10 @@ try {
   const file = join(temp, "reading.pdf");
   const text = Array.from({ length: 12 }, (_, i) => "BT /F 11 Tf 64 " + (725 - i * 56) +
     " Td (Paragraph number " + (i + 1) + " about training models.) Tj ET\n").join("");
-  await writeFile(file, singlePagePdf(text));
+  const equation = "BT /F 11 Tf 64 720 Td (Another description about learning.) Tj ET\n" +
+    "BT /F 11 Tf 230 664 Td (x = y + z) Tj ET\n" +
+    "BT /F 11 Tf 64 610 Td (Second complete paragraph about learning.) Tj ET\n";
+  await writeFile(file, pagesPdf([text, equation]));
   browser = await puppeteer.launch({
     executablePath: chrome, enableExtensions: true, headless: true, pipe: true,
     userDataDir: join(temp, "profile"),
@@ -32,17 +35,20 @@ try {
   await page.evaluate(async () => {
     const native = window.fetch.bind(window);
     window.requests = 0;
+    window.aborts = 0;
     window.fetch = (url, options) => {
       if (url !== "https://api.deepseek.com/chat/completions") return native(url, options);
       window.requests++;
-      const blocks = JSON.parse(JSON.parse(options.body).messages[1].content);
-      const body = blocks.map(({ id }) => "@@" + id + "@@" +
+      options.signal.addEventListener("abort", () => window.aborts++, { once: true });
+      const content = JSON.parse(options.body).messages[1].content;
+      const blocks = content.startsWith("[") && JSON.parse(content);
+      const body = !blocks ? "学习\n通过训练改进模型表现。" : blocks.map(({ id }) => "@@" + id + "@@" +
         "测试第" + id + "段。" + "原文和译文应当保持对应。".repeat(9) +
         String.raw`\\(1/\sqrt{d_k}\\)`).join("\n");
       const encoder = new TextEncoder();
       return Promise.resolve(new Response(new ReadableStream({
         async start(controller) {
-          await new Promise(resolve => { (window.release ??= []).push(resolve); });
+          if (blocks) await new Promise(resolve => { (window.release ??= []).push(resolve); });
           for (let i = 0; i < body.length; i += 3) {
             const packet = { choices: [{ delta: { content: body.slice(i, i + 3) } }] };
             controller.enqueue(encoder.encode("data: " + JSON.stringify(packet) + "\n\n"));
@@ -109,8 +115,107 @@ try {
   assert.equal(await page.$eval("#pdfsel-page-list", list => list.scrollTop), 0);
   assert.ok(await page.$("#mainContainer.pdfsel-stacked"));
   assert.equal((await state()).calls, 2);
+  await page.setViewport({ width: 1200, height: 720 });
+  await settle();
+  const go = async number => {
+    await page.evaluate(n => {
+      const viewer = PDFViewerApplication.pdfViewer;
+      viewer.currentScaleValue = "auto";
+      viewer.currentPageNumber = n;
+    }, number);
+    await settle();
+  };
+  // Revisit the completed page while the second page is still streaming.
+  const pending = "#pdfsel-page-pending:not([hidden])";
+  const revisit = '.page[data-page-number="1"] .pdfsel-page-badge';
+  await go(2);
+  await toggle();
+  await page.waitForFunction(() => window.release.length === 3);
+  await go(1);
+  await page.click(revisit);
+  await page.waitForSelector(pending);
+  assert.match(await page.$eval(pending, el => el.textContent), /第 2 页/);
+  await page.click(pending);
+  await settle();
+  assert.equal(await page.$eval("#pdfsel-page-title", el => el.textContent), "第 2 页译文");
+  await go(1);
+  await page.click(revisit);
+  await page.waitForSelector(pending);
+  const contents = () => page.$eval("#pdfsel-page-list", el => el.textContent);
+  const cached = await contents();
+  await page.evaluate(() => window.release[2]());
+  await page.waitForSelector('.page[data-page-number="2"] .pdfsel-page-badge');
+  assert.equal(await contents(), cached);
+  assert.equal(await page.$(pending), null);
+  assert.equal(await page.evaluate(() => window.aborts), 0);
+  await go(2);
+  await toggle();
+  const zoom = await page.waitForSelector(".pdfsel-page-original button:enabled");
+  assert.deepEqual(await page.$$eval(".pdfsel-paragraph", rows =>
+    rows.map(el => el.getAttribute("data-index"))), ["01", null, "02"]);
+  await zoom.hover();
+  await page.mouse.down();
+  await page.waitForSelector(".pdfsel-equation-peek");
+  await page.mouse.up();
+  await settle();
+  assert.equal(await page.$(".pdfsel-equation-peek, .pdfsel-preview.enlarged"), null);
+  await zoom.click();
+  await page.waitForSelector(".pdfsel-preview.enlarged");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.$(".pdfsel-preview.enlarged"), null);
+  assert.ok(await page.$("#pdfsel-page:not([hidden])"));
+  await zoom.focus();
+  await page.keyboard.down("Space");
+  await page.waitForSelector(".pdfsel-equation-peek");
+  await page.keyboard.up("Space");
+  assert.equal(await page.$(".pdfsel-equation-peek, .pdfsel-preview.enlarged"), null);
+  await page.setViewport({ width: 630, height: 450 });
+  await settle();
+  await zoom.click();
+  await page.waitForSelector(".pdfsel-detail[open] canvas");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".pdfsel-detail", { hidden: true });
+  assert.ok(await page.$("#pdfsel-page:not([hidden])"));
+  assert.equal(await page.evaluate(() => window.requests), 3);
+  // Place a real pinned card over a different row via the drag handle.
+  await page.setViewport({ width: 1350, height: 790 });
+  await settle();
+  await go(2);
+  await page.click('.pdfsel-paragraph[data-seq="01"]');
+  await settle();
+  await page.evaluate(() => {
+    const el = document.querySelector('.page[data-page-number="2"] .textLayer span[dir]');
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  });
+  await page.waitForSelector("#pdfsel-trigger:not([hidden])");
+  await page.click("#pdfsel-trigger");
+  await page.waitForSelector('.pdfsel-result[aria-busy="false"]');
+  await page.click('.pdfsel-panel [data-action="pin"]');
+  await settle();
+  const header = await page.$(".pdfsel-panel header");
+  const start = await header.boundingBox();
+  const mark = await (await page.$(".pdfsel-page-mark path")).boundingBox();
+  await page.mouse.move(start.x + 20, start.y + 15);
+  await page.mouse.down();
+  await page.mouse.move(mark.x + 25, mark.y + 1, { steps: 5 });
+  await page.mouse.up();
+  const note = ".pdfsel-pin-note:not([hidden])";
+  await page.waitForSelector(note);
+  await page.click(note);
+  await settle();
+  assert.equal(await page.$(note), null);
+  assert.equal(await page.$eval(".pdfsel-panel", el => el.style.visibility), "visible");
+  await page.click('.pdfsel-paragraph[data-seq="01"]');
+  await page.waitForSelector(note);
+  await page.click("#pdfsel-page-close");
+  await settle();
+  assert.equal(await page.$(note), null);
+  assert.equal(await page.evaluate(() => window.requests), 4);
   assert.deepEqual(errors, []);
-  console.log("Streaming, math, cached reopening, manual scroll and responsive layout passed.");
+  console.log("Streaming, cache switching, scrolling, responsive layout, numbering, previews and pinned cards passed.");
 } finally {
   await browser?.close();
   await rm(temp, { recursive: true, force: true, maxRetries: 2 });
