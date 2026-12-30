@@ -211,3 +211,57 @@ test("stopping mid-stream drops late chunks and prevents queued page requests", 
   }), { name: "AbortError" });
   assert.equal(sent, 2);
 });
+
+test("short second columns and small overruns preserve column order", () => {
+  for (const right of [2, 6]) {
+    const items = [];
+    for (let i = 0; i < 6; i++) {
+      items.push(text("The left column material " + i, 60, 120 + 12 * i, i === 3 ? 248 : 228));
+      if (i < right) items.push(text("The right column material " + i, 310, 120 + 12 * i, 225));
+    }
+    const output = blocks(items).map(b => b.text).join(" ");
+    assert.ok(output.indexOf("material 5") < output.indexOf("right column"));
+    assert.equal(output.match(/right column/g)?.length, right);
+  }
+});
+
+test("rotated landscape text and drawings share a coordinate system, vertical stamps stay excluded", async () => {
+  for (const rotate of [90, 270]) {
+    const sign = rotate === 90 ? 1 : -1;
+    const item = { ...text("Landscape text the reader should see.", 50, 200),
+      transform: [0, sign * 10, -sign * 10, 0, sign > 0 ? 500 : 100, sign > 0 ? 50 : 750] };
+    const page = { rotate, getTextContent: async () => content([item, text("Stamp", 100, 300)]),
+      getViewport: options => {
+        assert.equal(options.rotation, rotate);
+        return { width: 800, height: 600,
+          transform: sign > 0 ? [0, 1, 1, 0, 0, 0] : [0, -1, -1, 0, 800, 600] };
+      } };
+    const row = await extractPage({ numPages: 1, getPage: async () => page }, 1, signal);
+    assert.equal(row.rotation, 0);
+    assert.equal(row.layoutRotation, rotate);
+    assert.equal(row.blocks[0].text, item.str);
+    assert.equal(row.blocks[0].bounds.left, 50 / 800);
+    assert.equal(row.blocks[0].bounds.top, 492 / 600);
+  }
+});
+
+test("hanging references, wrapped headings, questions and small footnotes", () => {
+  const items = [text("The first line of the title", 100, 100, 400, 15),
+    text("The second line", 200, 118, 200, 15), text("[12] Example author and title of a paper", 80, 155),
+    text("the rest of the reference", 96, 167, 150), text("[13] Another citation.", 80, 179),
+    text("C.1 Effect of the number of steps", 80, 230), text("1. Question: How much training", 80, 260),
+    text("is required?", 95, 272), text("5", 80, 689, 4, 6), text("We used a constant seed.", 84, 692, 146)];
+  const output = blocks(items);
+  assert.deepEqual(output.map(b => b.kind), ["heading", "body", "body", "heading", "bullet", "body"]);
+  assert.deepEqual(output.map(b => b.lines.length), [2, 2, 1, 1, 2, 1]);
+  assert.match(output.at(-1).text, /^5 We/);
+});
+
+test("page stream uses original numeric notation at each paragraph boundary", () => {
+  const writes = [];
+  const decode = pageDecoder([{ id: 1, text: "25B tokens." }, { id: 2, text: "15T tokens." }],
+    (block, value, done) => { if (done) writes.push(value); });
+  decode("@@1@@250 亿 tokens。");
+  decode("@@1@@250 亿 tokens。\n@@2@@15 万亿 tokens。", true);
+  assert.deepEqual(writes, ["25B tokens。", "15T tokens。"]);
+});

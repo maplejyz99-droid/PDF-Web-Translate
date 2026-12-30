@@ -108,3 +108,15 @@ test("numeric checks account for TeX units, percent signs and scientific notatio
   assert.equal(missingReference("110M, 3.5%, 2e-4", "110\\text{M}，3.5\\%，2\\times 10^{-4}"), false);
   assert.equal(missingReference("110M, 3.5%", "110\\text{M}，3.6\\%"), true);
 });
+
+test("double escaping a norm, set or spacing command does not create line breaks", () => {
+  for (const expected of ["\\|W\\|_F", "\\{1,2\\}", "\\frac{1}{2}\\,x", "\\{a\\;b\\}"]) {
+    const source = "\\\\(" + expected.replaceAll("\\", "\\\\") + "\\\\)";
+    const { tex } = nextPart(source, true);
+    assert.equal(tex, expected);
+    assert.doesNotMatch(katex.renderToString(tex, { throwOnError: true }), /class="[^"]*newline/);
+  }
+  for (const expected of ["\\begin{aligned}a&=b\\\\c&=d\\end{aligned}", "a\\\\ b", "a\\\\[3pt] b"]) {
+    assert.equal(nextPart("\\\\(" + expected + "\\\\)", true).tex, expected);
+  }
+});

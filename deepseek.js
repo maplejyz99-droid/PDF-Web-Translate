@@ -1,4 +1,4 @@
-import { missingReference, termHints } from "./academic.js";
+import { missingReference, numericPrompt, preserveNumbers, termHints } from "./academic.js";
 
 export const API_KEY_SETTING = "deepseekApiKey";
 export const DEEPSEEK_MODEL = "deepseek-flash";
@@ -24,7 +24,8 @@ function prompt(text, layout) {
   const task = /^tokens?$/i.test(text) ? TOKEN_PROMPT : isTerm(text) && !layout ? TERM_PROMPT : PARAGRAPH_PROMPT;
   const math = layout || /[=∈∑∏√≤≥≈±^_∫]|[\u{1d400}-\u{1d7ff}]|[α-ω](?!P)/u.test(text);
   const format = math ? MATH_PROMPT : "勿添加 LaTeX 或 Markdown 标记。";
-  return TRANSLATION_PROMPT + format + " " + task + termHints(text);
+  const numbers = /\d/.test(text) ? " " + numericPrompt : "";
+  return TRANSLATION_PROMPT + format + " " + task + termHints(text) + numbers;
 }
 
 // Classify the selection without rewriting the text sent to the API.
@@ -167,13 +168,14 @@ export function createTranslator(translate = translateSelection) {
 
   async function send(text, job, key, layout) {
     try {
-      const value = await translate(text, job.controller.signal, partial => {
+      const raw = await translate(text, job.controller.signal, partial => {
         job.latest = partial;
         for (const listener of job.listeners) listener.onUpdate?.(partial);
       }, sent => {
         job.sent = sent;
         for (const listener of job.listeners) listener.onRequest?.(sent, listener.shared);
       }, layout);
+      const value = preserveNumbers(text, raw);
       const suspect = missingReference(text, value);
       // A manual retry supersedes this job even if the older stream finishes last.
       if (!suspect && pending.get(key) === job) remember(key, value);

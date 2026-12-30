@@ -2,19 +2,21 @@
 
 在浏览器里读英文 PDF 时，选中术语或段落，点 **「翻译」**，在原文旁看中文。点 **「翻译此页」**，在右侧逐段对照。只翻译当前页，翻页不会自动发起新请求。
 
-[**下载 v0.3.5 安装包**](https://github.com/maplejyz99-droid/PDF-Web-Translate/releases/download/v0.3.5/PDF-Web-Translate-v0.3.5.zip) · [本次更新](#v035-更新) · [更新日志](CHANGELOG.md) · [安装与升级](#安装与升级) · [划词翻译](#划词翻译) · [单页对照](#单页对照) · [公式与表格](#公式与表格) · [数据与隐私](#数据与隐私)
+[**下载 v0.3.6 安装包**](https://github.com/maplejyz99-droid/PDF-Web-Translate/releases/download/v0.3.6/PDF-Web-Translate-v0.3.6.zip) · [本次更新](#v036-更新) · [更新日志](CHANGELOG.md) · [安装与升级](#安装与升级) · [划词翻译](#划词翻译) · [单页对照](#单页对照) · [公式与表格](#公式与表格) · [数据与隐私](#数据与隐私)
 
 ![在 Cra 中选中 Scaled Dot-Product Attention 查看中文释义，点击「翻译此页」，再依次点击右栏的两段译文和公式，左侧高亮随之切换](docs/screenshots/reading-demo.gif)
 
 **17 秒操作演示** · 在 [Attention Is All You Need 第 4 页](https://arxiv.org/pdf/1706.03762v7#page=4) 查一个术语，再翻译当前页。点击右栏的译文或公式，左侧会高亮对应的原文。
 
-## v0.3.5 更新
+## v0.3.6 更新
 
-- **已译页面导航**　点右栏标题「第 X 页译文」，或收起右栏后点「已译 N 页」，按页码和译文摘要找回之前读过的内容。回看不重复请求翻译，也不会打断正在翻译的页面。
-- **返回阅读位置**　从列表跳转后，点「返回第 X 页」回到刚才的原文和译文。单独滚动右栏时，可用「回到第 N 段」重新对齐段落，也能找回选中的公式或表格。
-- **打开 OpenReview 论文**　可以从详情页点扩展图标手动打开，也可以开启[兼容模式](#打开-openreview-论文)。下载和阅读器初始化同时进行，等待时只显示小圆环，读取失败后再显示「打开本地 PDF」。
+- **批注恢复**　恢复高亮、文字和手绘时，即使中途关闭页面，尚未显示的记录也会保留在本机。修复快速输入后点空白处偶尔无法及时保存的问题。
+- **数字与公式**　划词和单页翻译尽量沿用 `25B`、`128k`、`15T` 等原文写法。加强负号和数量级检查，修复部分范数、集合公式的错排。
+- **论文排版**　改善双栏末页和横向页面的阅读顺序，减少跨行标题、脚注和参考文献被错误拆分的情况。
+- **已译页面**　列表实时显示翻译进度。回看某页并读到新段落后，再次进入这页时会保留最新位置。
+- **固定卡片**　重叠卡片轻微触及阅读区边缘时仍可切换。
 
-[查看本版发布说明](https://github.com/maplejyz99-droid/PDF-Web-Translate/releases/tag/v0.3.5) · [按版本查看所有更新](CHANGELOG.md)
+[查看本版发布说明](https://github.com/maplejyz99-droid/PDF-Web-Translate/releases/tag/v0.3.6) · [按版本查看所有更新](CHANGELOG.md)
 
 ## 固定卡片与公式快看
 
@@ -32,7 +34,7 @@
 
 面向支持 PDF 接管接口的 Chromium 浏览器，包括 Chrome 151+ 及兼容版本的 Cra、Arc。最低版本和所需权限见 [manifest.json](manifest.json)。
 
-1. 下载上方安装包并解压，或使用[同版本源码](https://github.com/maplejyz99-droid/PDF-Web-Translate/archive/refs/tags/v0.3.5.zip)。找到直接包含 `manifest.json` 的目录，可在文件中确认版本号。
+1. 下载上方安装包并解压，或使用[同版本源码](https://github.com/maplejyz99-droid/PDF-Web-Translate/archive/refs/tags/v0.3.6.zip)。找到直接包含 `manifest.json` 的目录，可在文件中确认版本号。
 2. 打开扩展管理页。在 Cra 选择 **Extensions → Manage Extensions…**，Chrome 打开 `chrome://extensions`，Arc 按 `⌘T` 搜索 **Manage Extensions**。
 3. 打开**开发者模式**，点**加载已解压的扩展程序**，选择直接包含 `manifest.json` 的文件夹。无需安装 Node.js 或运行构建命令。
 4. 打开「PDF 划词翻译」的**扩展程序选项**，填入自己的 DeepSeek API Key，点「保存密钥」。扩展已经配置好模型和流式输出。也可以在 PDF 阅读器里点「更多工具 → DeepSeek 设置」。
@@ -117,7 +119,7 @@
 - 正文逐步显示，行内公式和独立公式由本地 KaTeX 排版。复杂公式可能要等到表达式完整才会显示。过宽的公式可在卡片内横向滚动。
 - 选中带编号的独立公式时，尽量把编号一起选上。识别成功后可展开「查看 PDF 原式」，点图放大或缩小。原式图由当前 PDF 在本机生成。
 - 排版失败时保留文本。旋转后的页面、跨行推导、缺少编号或损坏的文字层都可能影响还原结果。请对照原式检查上下标、分式和求和范围。
-- 译文完成后，扩展会在本地检查百分数、小数、科学计数法、部分数量级和方括号引用。可能遗漏时会提示核对，格式变化也可能触发提示。扩展不会因此自动重译。
+- 译文完成后，扩展会在本地检查正负号、百分数、数量级、科学计数法和方括号引用。若模型把 `25B` 写成 `250 亿`，且能明确对应到原文，扩展会恢复 `25B` 的写法。遇到可能漏掉的数值或引用，扩展会提示核对，不会自动重译。检查无法发现所有错误，关键数据请对照原文。
 
 ## 批注和导出
 
@@ -130,6 +132,8 @@
 | 图片、签名、表单、页面重排、对 PDF 原有批注的修改 | 需要点击工具栏的下载按钮导出带修改的副本。 |
 
 扩展通过文件内容的 SHA-256 摘要识别文档。即使链接相同，文件内容更新后也会单独记录。原 PDF 保持不变。多个标签页不会实时同步批注，无痕窗口不读写上述本地批注。
+
+如果看到「部分批注未能显示」，请重新打开同一份 PDF 重试。暂时无法显示的批注会保留在本机。如果看到「本地批注未能保存」，请在关闭页面前用下载按钮导出副本。
 
 **分享、备份或卸载前，请点击下载按钮导出带批注的 PDF。** `⌘S` 或 `Ctrl+S` 仅结束当前编辑，不触发下载。
 
@@ -169,7 +173,7 @@
 
 ## 开发与测试
 
-使用 Node.js 22.23 或更新版本，在项目根目录运行以下命令。测试使用模拟响应，无需 API Key。
+使用 Git 与 Node.js 22.23 或更新版本，在项目根目录运行以下命令。测试使用模拟响应，无需 API Key。
 
 ```sh
 node --test tests/*.test.mjs
@@ -177,17 +181,18 @@ node --test tests/*.test.mjs
 
 测试覆盖行尾定位、单页提取、双栏顺序、段落编号校验、按段重试、流式解码、并发与取消、缓存、首字计时、术语匹配、数值与引用检查、公式排版、浮窗定位和批注快照。手动检查时，可在翻译中途翻页，再返回原页，核对右栏页码、请求范围和临时高亮。
 
-可选的浏览器测试会生成双栏和多页 PDF，在临时 Chrome 配置中检查正反拖选、末尾标点、流式排版、固定卡片避让、公式预览、回看缓存时的后台翻译与左右定位。OpenReview 回归使用本机测试站点，检查受限 PDF、验证页、页码和批注恢复。默认使用 macOS 的 Google Chrome。其他安装位置可用环境变量 `CHROME_PATH` 指定。测试依赖无需打入扩展包。
+可选的浏览器测试会生成双栏和多页 PDF，在临时 Chrome 配置中检查正反拖选、末尾标点、流式排版、固定卡片避让、公式预览、回看缓存时的后台翻译与左右定位。批注测试覆盖第 5 页多条记录的延迟恢复、中断和异常重试。OpenReview 回归使用本机测试站点，检查受限 PDF、验证页、页码和批注恢复。默认使用 macOS 的 Google Chrome。其他安装位置可用环境变量 `CHROME_PATH` 指定。测试依赖无需打入扩展包。
 
 ```sh
 npm install --no-save --package-lock=false puppeteer-core@24.43.1
 node tests/selection.browser.mjs
 node tests/page-reader.browser.mjs
+node tests/annotations.browser.mjs
 node tests/openreview.browser.mjs
 ```
 
 ## 第三方组件
 
-- 阅读器基于 [PDF.js 6.5.438](https://github.com/mozilla/pdf.js/releases/tag/v6.5.438)。本项目修改了 `viewer.html`、`viewer.mjs`、`build/pdf.mjs` 和 `build/pdf.worker.mjs`，用于集成选区交互、数学字体识别和批注恢复。[PDF.js 许可证](vendor/pdfjs/LICENSE)
+- 阅读器基于 [PDF.js 6.5.438](https://github.com/mozilla/pdf.js/releases/tag/v6.5.438)。本项目修改了 `viewer.html`、`viewer.mjs`、`build/pdf.mjs` 和 `build/pdf.worker.mjs`，用于集成选区交互、数学字体识别和批注恢复。[PDF.js 定制和升级检查](docs/pdfjs-customizations.md) · [PDF.js 许可证](vendor/pdfjs/LICENSE)
 - 数学排版使用本地 [KaTeX 0.19.4](https://katex.org/) 和 WOFF2 字体。样式表只保留 WOFF2 字体来源。[KaTeX 许可证](vendor/katex/LICENSE)
 - 划词按钮和浮窗的交互参考了[陪读蛙](https://www.readfrog.app/zh/docs/selection-translation)。

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { missingReference, termHints } from "../academic.js";
+import { missingReference, preserveNumbers, termHints } from "../academic.js";
 import { createTranslator } from "../deepseek.js";
 
 test("terms are bounded, contextual hints, with no substring or duplicate matches", () => {
@@ -124,4 +124,35 @@ test("shared failure releases all listeners and a suspect retry preserves the la
   assert.equal(await attempt(false), "增加 3.5% [8]。");
   assert.equal(warnings, 2);
   assert.equal(calls.length, 4);
+});
+
+test("source spelling survives unit conversions, rounding formats and compact exponents", () => {
+  for (const [source, answer] of [["25B", "250 亿"], ["128k", "12.8万"], ["15T", "15 万亿"],
+    ["12,345.6", "12345.6"], ["12,345", "12345"], ["12.70%", "12.7％"], ["2e-4", "2\\times10^{-4}"]]) {
+    assert.equal(missingReference(source, answer), false, source);
+    assert.equal(preserveNumbers(source + " tokens", answer + " tokens"), source + " tokens");
+  }
+  assert.equal(preserveNumbers("1B and 1000M", "10 亿"), "10 亿");
+  assert.equal(preserveNumbers("25B", "25000000000"), "25B");
+  assert.equal(preserveNumbers("2e-4", "取 \\(2\\times10^{-4}\\)。"), "取 2e-4。");
+  const formula = "\\(x=2\\times10^{-4}\\)";
+  assert.equal(preserveNumbers("2e-4", formula), formula);
+  assert.equal(missingReference("top-1 and GPT-4", "第一和 GPT 4"), false);
+  assert.equal(preserveNumbers("25B", "250 亿，与 25B 对比"), "25B，与 25B 对比");
+  assert.equal(preserveNumbers("25B", "25 亿"), "25 亿");
+  assert.equal(missingReference("0.02–0.05", "0.02-0.05"), false);
+  for (const [source, answer] of [["-3.5%", "3.5%"], ["−3.5%", "3.5%"], ["15T tokens", "1.5T"],
+    ["128k", "12k"], ["25B", "25M"], ["1.2e-5", "1.2e5"]]) {
+    assert.equal(missingReference(source, answer), true, source);
+  }
+});
+
+test("only trusted numbers enter the selection cache, with source notation", async () => {
+  let calls = 0, warnings = 0;
+  const get = createTranslator(async () => ++calls === 1 ? "25 亿" : "250 亿");
+  for (const expected of ["25 亿", "25B", "25B"]) {
+    assert.equal(await get("25B", signal, null, false, null, () => warnings++), expected);
+  }
+  assert.equal(calls, 2);
+  assert.equal(warnings, 1);
 });

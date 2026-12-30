@@ -1,4 +1,4 @@
-// Use the same unrotated space as the text layer. Never inspect neighbouring
+// Use the same layout viewport as the text layer. Never inspect neighbouring
 // pages, rasterize text for OCR or include drawings in a translation request.
 export async function pageDrawings(page) {
   const ops = globalThis.pdfjsLib?.OPS;

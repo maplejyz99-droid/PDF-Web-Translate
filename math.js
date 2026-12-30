@@ -26,9 +26,10 @@ export function nextPart(source, final) {
     let tex = source.slice(size, close).trim();
     // A fully escaped, simple expression can also have doubled commands.
     // Leave environments, manual line breaks and mixed escaping untouched.
-    if (size === 3 && /\\\\[a-zA-Z]/.test(tex) && !/\\(?:begin|end)\b/.test(tex) &&
-        !tex.replace(/\\\\(?=[a-zA-Z])/g, "").includes("\\")) {
-      tex = tex.replace(/\\\\(?=[a-zA-Z])/g, "\\");
+    const escaped = /\\\\(?=[a-zA-Z,;:!|{}%#&_])/g;
+    if (size === 3 && tex.includes("\\\\") && !/\\(?:begin|end)\b/.test(tex) &&
+        !tex.replace(escaped, "").includes("\\")) {
+      tex = tex.replace(escaped, "\\");
     }
     return { text, tex, display: kind !== "(" || /\\tag\*?\{/.test(tex) };
   }
@@ -121,14 +122,17 @@ function originalBlock(original, expanded) {
 
 export function createRenderer(result, originals = []) {
   result.replaceChildren();
-  let offset = 0, broken = false, preview;
+  let offset = 0, broken = false, preview, previous = "";
   const equations = [];
   return function render(value, final = false) {
-    if (final && value.length < offset) {
-      // The API trims trailing whitespace at the end of the stream.
-      const tail = result.lastChild;
-      if (tail?.nodeType === Node.TEXT_NODE) tail.data = tail.data.trimEnd();
+    // Final numeric formatting can correct an earlier streamed substring.
+    if (final && offset && !value.startsWith(previous.slice(0, offset))) {
+      result.replaceChildren();
+      equations.length = offset = 0;
+      preview = null;
+      broken = false;
     }
+    previous = value;
     while (offset < value.length) {
       const part = nextPart(value.slice(offset), final);
       if (!part) {

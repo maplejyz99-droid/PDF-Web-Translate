@@ -36,7 +36,7 @@ export function originalRow(block, row, body, page) {
     preview.replaceChildren("在左侧查看" + title + " ↗");
     zoom.hidden = label.hidden = true;
   }
-  return { row, canvas, zoom, fallback, width, height, left, top };
+  return { row, canvas, zoom, fallback, width, height, left, top, rotation: page.layoutRotation ?? 0 };
 }
 
 // Keep the whole equation in the reading area. Prefer a clear band below
@@ -219,7 +219,7 @@ export function renderOriginals(pdf, number, rows, list) {
       try {
         page ??= await pdf.getPage(number);
         if (cancelled) break;
-        const viewport = page.getViewport({ scale, rotation: 0 });
+        const viewport = page.getViewport({ scale, rotation: item.rotation });
         canvas.width = Math.ceil(width * scale);
         canvas.height = Math.ceil(height * scale);
         task = page.render({ canvas, viewport, annotationMode: 0,

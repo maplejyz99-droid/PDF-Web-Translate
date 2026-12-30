@@ -3086,7 +3086,7 @@ class AnnotationEditorUIManager {
   addToAnnotationStorage(editor) {
     if (!editor.isEmpty() && this.#annotationStorage && !this.#annotationStorage.has(editor.id)) {
       this.#annotationStorage.setValue(editor.id, editor);
-      this.#notifyLocalEdit();
+      if (!this.#restoringLocal.has(editor)) this.#notifyLocalEdit();
     }
   }
   a11yAlert(messageId, args = null) {
@@ -3474,6 +3474,8 @@ class AnnotationEditorUIManager {
       this.#annotationStorage.setValue(serialized.id, serialized);
     }
   }
+  // Keep each local placeholder serializable until its live editor is in storage.
+  #restoringLocal = new WeakSet();
   findClonesForPage(layer) {
     const promises = [];
     const {
@@ -3481,8 +3483,18 @@ class AnnotationEditorUIManager {
     } = layer;
     for (const [id, editor] of this.#annotationStorage) {
       if (editor.pageIndex === pageIndex && editor.isClone) {
-        this.#annotationStorage.remove(id);
-        promises.push(layer.deserialize(editor).then(deserializedEditor => {
+        const local = editor.localAnnotationId;
+        if (local) {
+          if (this.#restoringLocal.has(editor)) continue;
+          this.#restoringLocal.add(editor);
+        } else {
+          this.#annotationStorage.remove(id);
+        }
+        const restore = layer.deserialize(editor).then(deserializedEditor => {
+          if (local) {
+            if (this.#annotationStorage.getRawValue(id) !== editor || this.getLayer(pageIndex) !== layer) return;
+            if (!deserializedEditor) throw new Error("Cannot restore local annotation");
+          }
           if (deserializedEditor) {
             // PDF Web Translate: carry the local ID through lazy page rendering.
             if (editor.localAnnotationId) {
@@ -3492,8 +3504,15 @@ class AnnotationEditorUIManager {
               }
             }
             deserializedEditor.isClone = true;
-            layer.addOrRebuild(deserializedEditor);
+            if (local) this.#restoringLocal.add(deserializedEditor);
+            try {
+              layer.addOrRebuild(deserializedEditor);
+            } finally {
+              if (local) this.#restoringLocal.delete(deserializedEditor);
+            }
             if (editor.localAnnotationId) {
+              if (!this.#annotationStorage.has(deserializedEditor.id)) throw new Error("Missing local editor");
+              this.#annotationStorage.remove(id);
               delete deserializedEditor.isClone;
               // A restored text highlight must let drags reach the text layer,
               // just like a new one after switching back to reading mode.
@@ -3505,7 +3524,10 @@ class AnnotationEditorUIManager {
               this._eventBus.dispatch("pdfselannotationrestored", { source: this, editor: deserializedEditor });
             }
           }
-        }));
+        });
+        promises.push(local ? restore.catch(() => {
+          this._eventBus.dispatch("pdfselannotationrestorefailed", { source: this });
+        }).finally(() => this.#restoringLocal.delete(editor)) : restore);
       }
     }
     return Promise.all(promises);
@@ -28154,7 +28176,10 @@ class AnnotationEditorLayer {
     const {
       activeElement
     } = document;
-    if (editor.div.contains(activeElement) && !this.#editorFocusTimeoutId) {
+    // PDF Web Translate: a same-parent moveBefore keeps focus. Suppressing
+    // focusout until a timer runs can swallow a real click outside the note.
+    const keepsFocus = this.div.moveBefore && editor.div.parentNode === this.div;
+    if (!keepsFocus && editor.div.contains(activeElement) && !this.#editorFocusTimeoutId) {
       editor._focusEventsAllowed = false;
       this.#editorFocusTimeoutId = setTimeout(() => {
         this.#editorFocusTimeoutId = null;

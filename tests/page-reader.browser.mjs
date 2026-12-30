@@ -18,7 +18,7 @@ try {
   const equation = "BT /F 11 Tf 64 720 Td (Another description about learning.) Tj ET\n" +
     "BT /F 11 Tf 230 664 Td (x = y + z) Tj ET\n" +
     "BT /F 11 Tf 64 610 Td (Second complete paragraph about learning.) Tj ET\n";
-  await writeFile(file, pagesPdf([text, equation, text]));
+  await writeFile(file, pagesPdf([text, equation, text, ""]));
   browser = await puppeteer.launch({
     executablePath: chrome, enableExtensions: true, headless: true, pipe: true,
     userDataDir: join(temp, "profile"),
@@ -89,7 +89,13 @@ try {
   await settle();
   const before = await state();
   assert.ok(before.id >= 5);
-  await page.evaluate(() => window.release.forEach(fn => fn()));
+  await page.click("#pdfsel-page-title");
+  await page.waitForSelector("#pdfsel-page-menu:popover-open");
+  await page.evaluate(() => window.release[0]());
+  await page.waitForFunction(() => document.querySelector("#pdfsel-page-menu small")?.textContent === "8/12");
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.page), "1");
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => window.release[1]());
   await page.waitForSelector('#pdfsel-page-list[aria-busy="false"]');
   await settle();
   assert.deepEqual(await state(), { id: before.id, left: true, right: true, calls: 2 });
@@ -199,6 +205,23 @@ try {
   await settle();
   await go(3);
   const third = await offsets();
+  // A return to the closed pane must not overwrite a newer reading position.
+  await jump(1, "#pdfsel-page-history");
+  const first = '.pdfsel-paragraph[data-seq="01"]';
+  await page.$eval(first, el => el.scrollIntoView({ block: "center" }));
+  await page.click(first);
+  await settle();
+  assert.equal((await state()).id, 1);
+  await back();
+  await jump(1, "#pdfsel-page-history");
+  assert.deepEqual(await state(), { id: 1, left: true, right: true, calls: 3 });
+  await page.$eval(ninth, el => el.scrollIntoView({ block: "center" }));
+  await page.click(ninth);
+  await settle();
+  await back();
+  await jump(1, "#pdfsel-page-history");
+  assert.deepEqual(await state(), { ...expected, calls: 3 });
+  await back();
   await jump(2, "#pdfsel-page-history");
   assert.deepEqual(await state(), selected);
   await back();
@@ -283,6 +306,67 @@ try {
   await settle();
   assert.equal(await page.$(note), null);
   assert.equal(await page.evaluate(() => window.requests), 4);
+  // Force two pinned cards into the same place, then clip the header by
+  // just a few pixels. The switch must remain usable and the back card hidden.
+  const dragTo = async panel => {
+    const rect = await (await panel.$("header")).boundingBox();
+    await page.mouse.move(rect.x + 92, rect.y + 16);
+    await page.mouse.down();
+    await page.mouse.move(470, 200, { steps: 10 });
+    await page.mouse.up();
+    await settle();
+  };
+  await dragTo(await page.$(".pdfsel-panel"));
+  await page.evaluate(() => {
+    const spans = document.querySelectorAll('.page[data-page-number="2"] .textLayer span[dir]');
+    const r = document.createRange();
+    r.selectNodeContents(spans[spans.length - 1]);
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+  });
+  await page.waitForSelector("#pdfsel-trigger:not([hidden])");
+  await page.click("#pdfsel-trigger");
+  const second = ".pdfsel-panel:not(.is-pinned)";
+  await page.waitForSelector(second + ' .pdfsel-result[aria-busy="false"]');
+  const other = await page.$(second);
+  await page.click(second + ' [data-action="pin"]');
+  await settle();
+  await dragTo(other);
+  const topCard = () => page.evaluate(() => {
+    const visible = [...document.querySelectorAll(".pdfsel-panel")].filter(e => e.style.visibility === "visible");
+    if (visible.length !== 1) return "";
+    const button = visible[0].querySelector(".pdfsel-switch:not([hidden])");
+    return button?.textContent || "";
+  });
+  const front = await topCard();
+  assert.match(front, /^[12]\/2$/);
+  await page.evaluate(() => {
+    const view = PDFViewerApplication.pdfViewer.container;
+    const top = Math.max(view.getBoundingClientRect().top, document.querySelector("#toolbarContainer").getBoundingClientRect().bottom);
+    view.scrollTop += document.querySelector(".pdfsel-panel").getBoundingClientRect().top - top;
+  });
+  await settle();
+  assert.equal(await topCard(), front);
+  const button = await page.evaluate(() => {
+    const rect = [...document.querySelectorAll(".pdfsel-switch")].find(e =>
+      getComputedStyle(e).visibility === "visible").getBoundingClientRect();
+    return [rect.x + rect.width / 2, rect.y + rect.height / 2];
+  });
+  await page.mouse.click(...button);
+  await settle();
+  assert.notEqual(await topCard(), front);
+  assert.match(await topCard(), /^[12]\/2$/);
+
+  // An empty page cannot be translated and should not create a history entry.
+  const calls = await page.evaluate(() => window.requests);
+  await go(4);
+  await toggle();
+  await page.waitForSelector("#pdfsel-page-note:not([hidden])");
+  await page.click("#pdfsel-page-close");
+  await page.click("#pdfsel-page-history");
+  await page.waitForSelector(menu);
+  assert.deepEqual(await page.$$eval(menu + " [data-page]", buttons => buttons.map(b => b.dataset.page)), ["1", "2"]);
+  assert.equal(await page.evaluate(() => window.requests), calls);
   assert.deepEqual(errors, []);
   console.log("Streaming, cache switching, scrolling, responsive layout, numbering, previews and pinned cards passed.");
 } finally {

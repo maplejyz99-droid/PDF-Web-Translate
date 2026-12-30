@@ -1,5 +1,5 @@
 // Geometry comes from one PDFPageProxy, independent of which pages happen to
-// be mounted in PDF.js. Coordinates are fractions of the unrotated crop box.
+// be mounted in PDF.js. Coordinates are fractions of the chosen layout viewport.
 import { mathLayout, recordRun } from "./math-layout.js";
 import { pageRegions } from "./page-regions.js";
 
@@ -20,16 +20,17 @@ function box(items) {
 }
 
 function runsForPage(content, viewport) {
-  const { width, height, transform: [a, , , d, e, f] } = viewport;
+  const { width, height, transform: [a, b, c, d, e, f] } = viewport;
+  const scale = Math.hypot(a, b);
   const runs = [];
   for (const item of content.items) {
     if (!item.str?.trim() || !item.width || !item.height) continue;
     const [xx, xy, , , x, y] = item.transform;
-    if (Math.abs(xy) > Math.abs(xx)) continue; // vertical margin stamps
-    const h = Math.abs(item.height * d), base = y * d + f, left = a * x + e;
+    if (Math.abs(b * xx + d * xy) > Math.abs(a * xx + c * xy)) continue;
+    const h = item.height * scale, base = b * x + d * y + f, left = a * x + c * y + e;
     const style = content.styles[item.fontName] ?? {};
     const top = base - h * (style.ascent || .8);
-    const right = left + Math.abs(a * item.width);
+    const right = left + scale * item.width;
     if (top > height || top + h < 0 || right < 0 || left > width) continue;
     const text = item.str.trim();
     if ((base < height * .065 || base > height * .915) && /^(?:page\s*)?[-–]?\s*\d{1,5}\s*[-–]?$/i.test(text)) continue;
@@ -51,7 +52,7 @@ function lineFrom(runs) {
   for (const run of runs) {
     const gap = prev && run.left - prev.right;
     const needsSpace = prev && (run.space || gap > .13 * Math.min(run.h, prev.h) ||
-      (prev.h < .78 * run.h && /^\d+$/.test(prev.text) && /^[A-Za-z]{3}/.test(run.text))) &&
+      (prev.h < .78 * run.h && /^\d+$/.test(prev.text) && /^[A-Za-z]{2}/.test(run.text))) &&
       !/^[,.:;!?%\])}，。；]/.test(run.text) && !/[(\[{]$/.test(prev.text) &&
       !/[\p{Script=Han}]$/u.test(prev.text);
     // The root drawn below a raised numerator belongs to a fraction.
@@ -157,23 +158,43 @@ function readingOrder(lines, width, size) {
     const left = prose.filter(l => l.right <= x && l.right > x - width * .085);
     const right = prose.filter(l => l.left > x && l.left < x + width * .085);
     const score = Math.min(left.length, right.length);
-    if (score >= 3 && score > best) {
+    // The last column may contain just two lines. Require a well-supported
+    // opposite column and overlapping vertical extents for this case.
+    const short = score === 2 && Math.max(left.length, right.length) >= 4 &&
+      left.some(l => right.some(r => Math.abs(l.base - r.base) < size * 1.6));
+    if ((score >= 3 || short) && score > best) {
       best = score;
       split = (Math.max(...left.map(l => l.right)) + Math.min(...right.map(l => l.left))) / 2;
     }
   }
   if (!split) return lines;
+  // At a narrow gutter, physicalLines can have joined both columns. Only
+  // split prose at a run aligned with the established right margin.
+  const rightStarts = prose.filter(l => l.left > split && l.left < split + width * .085);
+  const edge = median(rightStarts.map(l => l.left));
+  const splitRows = lines.flatMap(line => {
+    if (line.kind !== "body" || line.left > split - width * .17 ||
+        line.right < split + width * .17 || line.runs.length < 2) return line;
+    const at = line.runs.findIndex((r, i) => i && Math.abs(r.left - edge) < size * .45 &&
+      line.runs[i - 1].right <= r.left + size * .12 && r.h > .78 * size);
+    if (at < 1) return line;
+    const parts = [lineFrom(line.runs.slice(0, at)), lineFrom(line.runs.slice(at))];
+    if (parts.some(l => letters(l.text) < 8)) return line;
+    return parts.map(l => ({ ...l, kind: "body" }));
+  });
   // Full-width headings and captions delimit bands of two-column text.
   const ordered = [], left = [], right = [];
   const flush = () => {
     ordered.push(...left, ...right);
     left.length = right.length = 0;
   };
-  for (const l of lines) {
-    if (l.right < split + size * .4) {
+  for (const l of splitRows) {
+    // Small overruns into the gutter are not full-width section boundaries.
+    const slack = l.kind === "body" || l.kind === "bullet" ? 1.6 * size : .4 * size;
+    if (l.right < split + slack && l.left < split - slack) {
       l.column = 1;
       left.push(l);
-    } else if (l.left > split - size * .4) {
+    } else if (l.left > split - slack && l.right > split + slack) {
       l.column = 2;
       right.push(l);
     } else {
@@ -219,7 +240,12 @@ function classify(line, size, height) {
   if (base < height * .115 && /^(?:published as a conference paper at|under review as a conference paper at)\s+[A-Z]+\s+\d{4}$/i.test(text)) return "skip";
   if (base < height * .08 && h < size * .87 || base > height * .94 && h < size * .91) return "skip";
   if (caption.test(text)) return "caption";
-  if ((section.test(text) || /^(abstract|references|acknowledg(e)?ments|摘要|参考文献)$/i.test(text)) &&
+  const first = line.runs[0];
+  if (first && first.h < .78 * h && /^\d+$/.test(first.text) && /^\d+\s/.test(text)) return "body";
+  if (/^\d{1,2}\.\s+\w+[:：]/.test(text)) return "bullet";
+  const appendix = /^[A-Z](?:\.\d+)*\s+[A-Z]/.test(text) &&
+    !/[.,;:?!]$/.test(text) && (h > size * 1.02 || /^[A-Z]\.\d/.test(text));
+  if ((section.test(text) || appendix || /^(abstract|references|acknowledg(e)?ments|摘要|参考文献)$/i.test(text)) &&
       text.length < 96 || h > size * 1.12 && letters(text) >= 3) return "heading";
   if (bullet.test(text)) return "bullet";
   if (!line.inProse && /[=∈∑∏∫≈]/.test(text) && !/[a-zA-Z]{4,}\s+[a-zA-Z]{3,}/.test(text.replace(/^where /i, "")) &&
@@ -263,20 +289,44 @@ export function pageParagraphs(content, viewport, ops = []) {
     }
     return line.kind !== "skip";
   }), width, size);
+  // Repeated, flush first lines followed by a small hanging indent are
+  // common in unnumbered bibliographies. Infer them within each column.
+  const hanging = new Map();
+  for (const [i, line] of ordered.entries()) {
+    const next = ordered[i + 1];
+    if (line.kind !== "body" || next?.kind !== "body" || line.column !== next.column ||
+        next.base - line.base > 1.4 * line.h || next.base - line.base < .8 * line.h ||
+        line.right < next.right - size || next.left - line.left < .65 * size ||
+        next.left - line.left > 3.5 * size || Math.abs(next.h - line.h) > .15 * size) continue;
+    const key = [line.column, Math.round(line.left / (size * .5)), Math.round(next.left / (size * .5))].join("/");
+    if (!hanging.has(key)) hanging.set(key, []);
+    hanging.get(key).push(line);
+  }
+  for (const starts of hanging.values()) {
+    if (starts.length >= 3 && starts.some(l => !/[.!?]$/.test(l.text))) {
+      for (const start of starts) start.reference = true;
+    }
+  }
   const groups = [];
   for (const line of ordered) {
     const group = groups.at(-1), last = group?.lines.at(-1);
     const step = last && (line.base - last.base) / Math.max(last.h, line.h);
     const inline = last && step >= -.2 && step < .55 && line.left >= last.right - size;
-    const indented = last && line.left > last.left + .65 * size && group.kind !== "bullet";
+    const reference = /^\[\d+\]\s/.test(line.text) || line.reference;
+    const hangingBody = group?.reference && line.left > group.lines[0].left + .5 * size;
+    const indented = last && line.left > last.left + .65 * size && group.kind !== "bullet" && !hangingBody;
+    const wrappedTitle = group?.kind === "heading" && line.kind === "heading" &&
+      last.column === line.column && last.h > 1.13 * size && Math.abs(last.h - line.h) < .08 * size &&
+      Math.abs(last.left + last.right - line.left - line.right) < 2 * size &&
+      step > .75 && step < 1.36 && !section.test(line.text);
     const continuation = group?.kind === "caption" && step >= .5 && step < 1.4 &&
       Math.abs(last.left - line.left) < size && line.h < last.h * 1.1;
-    const separated = !last || last.column !== line.column && !continuation || step < -.2 || step > 1.46 ||
+    const separated = !last || reference || last.column !== line.column && !continuation || step < -.2 || step > 1.46 ||
       (!inline && (indented || last.right < line.right - 2.8 * size && /[.!?。]$/.test(last.text))) ||
       !["body", "fragment"].includes(line.kind) && !(line.kind === "caption" && step < 1.33 && last.column === line.column) ||
       group.kind === "heading" || isOriginal(group) ||
       group.length + line.text.length > 1600;
-    if (separated) groups.push({ kind: line.kind, lines: [line], length: line.text.length });
+    if (separated && !wrappedTitle) groups.push({ kind: line.kind, lines: [line], length: line.text.length, reference });
     else {
       group.lines.push(line);
       group.length += line.text.length + 1;

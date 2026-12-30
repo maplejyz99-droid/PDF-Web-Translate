@@ -91,7 +91,12 @@ export function pageMenu({ menu, history, title, cache, jump }) {
     }
   });
   window.addEventListener("resize", hide);
-  return function update(visible, job, origin) {
+  function updateProgress(job) {
+    if (!isOpen()) return;
+    const status = menu.querySelector(`button[data-page="${job.number}"] small`);
+    if (status) status.textContent = job.finished + "/" + job.total;
+  }
+  function updateMenu(visible, job, origin) {
     current = job;
     previous = origin;
     history.hidden = visible || !cache.size;
@@ -106,7 +111,8 @@ export function pageMenu({ menu, history, title, cache, jump }) {
       if (!cache.size || trigger.hidden || (trigger === title && !visible)) hide();
       else render();
     }
-  };
+  }
+  return { updateMenu, updateProgress };
 }
 
 // Save a point on the paper in PDF units, independent of zoom and the split.

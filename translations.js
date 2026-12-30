@@ -125,7 +125,10 @@ export function enableTranslations({ eventBus, pdfViewer }) {
       const { card, rect } = item;
       card.stack = null;
       item.covered = false;
-      if (card.dragging || rect.top < item.clipped.top || rect.left < item.clipped.left) continue;
+      // Keep the group while the switch (14px inset, 5px top padding)
+      // is still reachable. Minor clipping should not reveal covered cards.
+      if (card.dragging || item.clipped.top - rect.top > 13 || item.clipped.left - rect.left > 22 ||
+          item.clipped.right - rect.left < 50 || item.clipped.bottom - rect.top < 25) continue;
       const group = [item];
       for (let i = groups.length - 1; i >= 0; i--) {
         if (!groups[i].some(other => {
@@ -485,7 +488,7 @@ export function enableTranslations({ eventBus, pdfViewer }) {
     measureColumns(selection, pdfViewer);
     card.originals.push(...captureOriginals(selection, pdfViewer));
     pdfViewer.clearSelection();
-    const term = isTerm(selection.text);
+    const term = !selection.layout && isTerm(selection.text);
     const heading = panel.querySelector("h2");
     heading.textContent = term ? selection.text.replaceAll("-", "\u2011") : "选区译文";
     heading.title = selection.text.slice(0, 160);

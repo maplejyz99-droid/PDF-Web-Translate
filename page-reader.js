@@ -51,7 +51,7 @@ export async function enablePageReader(application) {
   const pending = control("pending"), previous = control("back"), sync = control("sync");
   split = splitView(panel, application, reconcile);
   const cache = new Map();
-  const updateMenu = pageMenu({ menu: control("menu"), history: control("history"), title, cache, jump });
+  const { updateMenu, updateProgress } = pageMenu({ menu: control("menu"), history: control("history"), title, cache, jump });
   let origin, jumpFrame, scrollFrame;
   // One job owns the network. The pane can be closed or showing any cached page.
   let entry, running, rows = [], mark, followFrame, ignoreScroll = false, cancelPaint;
@@ -341,6 +341,7 @@ export async function enablePageReader(application) {
     running = null;
     controller.abort();
     clearPartial(job);
+    if (!job.blocks.length) cache.delete(job.number);
     job.error = "翻译已停止。重试只会发送未完成的段落。";
     header();
   }
@@ -350,6 +351,7 @@ export async function enablePageReader(application) {
     const { signal } = controller;
     const job = entry;
     running = { job, controller };
+    cache.set(job.number, job);
     job.settings = job.error = "";
     header();
     try {
@@ -366,6 +368,7 @@ export async function enablePageReader(application) {
         if (entry === job) rows[block.id - 1]?.update(value, done);
         if (done) {
           job.finished++;
+          updateProgress(job);
           progress();
         }
       });
@@ -376,6 +379,7 @@ export async function enablePageReader(application) {
       if (signal.aborted) return;
       controller.abort();
       const issue = translationIssue(error, true);
+      if (!job.blocks.length) cache.delete(job.number);
       job.error = issue.message;
       job.settings = issue.settings;
       // Do not leave malformed or incomplete output looking like a translation.
@@ -421,16 +425,14 @@ export async function enablePageReader(application) {
 
   // Navigation is cache-only, including returns to an untranslated source
   // page. Never call run() or stop() from this path.
-  function resume({ job, paper, hidden, active, anchor }) {
+  function resume({ job, paper, hidden }) {
     cancelJump();
     ignoreScroll = true;
     split.show(!hidden);
     entry = job;
-    if (job) {
-      job.active = active;
-      job.anchor = anchor;
-      job.moved = false;
-    }
+    // A history visit can update the same cached job as the hidden pane.
+    // Only restore the paper position, never roll back the newer reading anchor.
+    if (job && !hidden) job.moved = false;
     restorePaper(pdfViewer, paper);
     // PDF.js refits the paper on the next frame when the split changes.
     jumpFrame = requestAnimationFrame(() => {
@@ -462,10 +464,10 @@ export async function enablePageReader(application) {
     const paper = paperPosition(pdfViewer);
     if (entry === target && !panel.hidden && number === paper.number) return;
     remember();
-    origin = { paper, job: entry, active: entry?.active, anchor: entry?.anchor, hidden: panel.hidden };
+    origin = { paper, job: entry, hidden: panel.hidden };
     const row = !panel.hidden && entry.number === paper.number && rows[entry.active?.id - 1]?.row;
     previous.textContent = "↩ 返回第 " + paper.number + " 页" + (row ? " · " + rowName(entry.active, row) : "");
-    resume({ job: target, paper: target.paper ?? { number }, active: target.active, anchor: target.anchor });
+    resume({ job: target, paper: target.paper ?? { number } });
   }
   previous.addEventListener("click", () => {
     if (!origin) return;
@@ -486,7 +488,6 @@ export async function enablePageReader(application) {
     if (cached && entry !== cached) cached.moved = true;
     if (!cached) stop();
     entry = cached ?? { number, blocks: [], finished: 0 };
-    cache.set(number, entry);
     split.show(true);
     if (cached) draw();
     else {

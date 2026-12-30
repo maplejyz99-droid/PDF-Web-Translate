@@ -1,0 +1,448 @@
+--- a/build/pdf.mjs
++++ b/build/pdf.mjs
+@@ -3086,6 +3086,7 @@
+   addToAnnotationStorage(editor) {
+     if (!editor.isEmpty() && this.#annotationStorage && !this.#annotationStorage.has(editor.id)) {
+       this.#annotationStorage.setValue(editor.id, editor);
++      if (!this.#restoringLocal.has(editor)) this.#notifyLocalEdit();
+     }
+   }
+   a11yAlert(messageId, args = null) {
+@@ -3473,6 +3474,8 @@
+       this.#annotationStorage.setValue(serialized.id, serialized);
+     }
+   }
++  // Keep each local placeholder serializable until its live editor is in storage.
++  #restoringLocal = new WeakSet();
+   findClonesForPage(layer) {
+     const promises = [];
+     const {
+@@ -3480,16 +3483,58 @@
+     } = layer;
+     for (const [id, editor] of this.#annotationStorage) {
+       if (editor.pageIndex === pageIndex && editor.isClone) {
+-        this.#annotationStorage.remove(id);
+-        promises.push(layer.deserialize(editor).then(deserializedEditor => {
++        const local = editor.localAnnotationId;
++        if (local) {
++          if (this.#restoringLocal.has(editor)) continue;
++          this.#restoringLocal.add(editor);
++        } else {
++          this.#annotationStorage.remove(id);
++        }
++        const restore = layer.deserialize(editor).then(deserializedEditor => {
++          if (local) {
++            if (this.#annotationStorage.getRawValue(id) !== editor || this.getLayer(pageIndex) !== layer) return;
++            if (!deserializedEditor) throw new Error("Cannot restore local annotation");
++          }
+           if (deserializedEditor) {
++            // PDF Web Translate: carry the local ID through lazy page rendering.
++            if (editor.localAnnotationId) {
++              deserializedEditor.localAnnotationId = editor.localAnnotationId;
++              if (editor.localBox) {
++                [deserializedEditor.x, deserializedEditor.y, deserializedEditor.width, deserializedEditor.height] = editor.localBox;
++              }
++            }
+             deserializedEditor.isClone = true;
+-            layer.addOrRebuild(deserializedEditor);
++            if (local) this.#restoringLocal.add(deserializedEditor);
++            try {
++              layer.addOrRebuild(deserializedEditor);
++            } finally {
++              if (local) this.#restoringLocal.delete(deserializedEditor);
++            }
++            if (editor.localAnnotationId) {
++              if (!this.#annotationStorage.has(deserializedEditor.id)) throw new Error("Missing local editor");
++              this.#annotationStorage.remove(id);
++              delete deserializedEditor.isClone;
++              // A restored text highlight must let drags reach the text layer,
++              // just like a new one after switching back to reading mode.
++              if (this.getMode() === AnnotationEditorType.NONE &&
++                  deserializedEditor.mode === AnnotationEditorType.HIGHLIGHT &&
++                  !deserializedEditor.div.classList.contains("free")) {
++                deserializedEditor.disableEditing();
++              }
++              this._eventBus.dispatch("pdfselannotationrestored", { source: this, editor: deserializedEditor });
++            }
+           }
+-        }));
++        });
++        promises.push(local ? restore.catch(() => {
++          this._eventBus.dispatch("pdfselannotationrestorefailed", { source: this });
++        }).finally(() => this.#restoringLocal.delete(editor)) : restore);
+       }
+     }
+     return Promise.all(promises);
++  }
++  // PDF Web Translate: state-change events alone miss consecutive edits.
++  #notifyLocalEdit() {
++    this._eventBus.dispatch("pdfselannotationschanged", { source: this });
+   }
+   #dispatchUpdateStates(details) {
+     const hasChanged = Object.entries(details).some(([key, value]) => this.#previousStates[key] !== value);
+@@ -3783,6 +3828,7 @@
+     this.unselect(editor);
+     if (!editor.annotationElementId || !this.#deletedAnnotationsElementIds.has(editor.annotationElementId)) {
+       this.#annotationStorage?.remove(editor.id);
++      this.#notifyLocalEdit();
+     }
+   }
+   addDeletedAnnotationElement(editor) {
+@@ -3883,6 +3929,7 @@
+   }
+   undo() {
+     this.#commandManager.undo();
++    this.#notifyLocalEdit();
+     this.#dispatchUpdateStates({
+       hasSomethingToUndo: this.#commandManager.hasSomethingToUndo(),
+       hasSomethingToRedo: this.#commandManager.hasSomethingToRedo(),
+@@ -3892,6 +3939,7 @@
+   }
+   redo() {
+     this.#commandManager.redo();
++    this.#notifyLocalEdit();
+     this.#dispatchUpdateStates({
+       hasSomethingToUndo: this.#commandManager.hasSomethingToUndo(),
+       hasSomethingToRedo: this.#commandManager.hasSomethingToRedo(),
+@@ -3900,6 +3948,7 @@
+   }
+   addCommands(params) {
+     this.#commandManager.add(params);
++    this.#notifyLocalEdit();
+     this.#dispatchUpdateStates({
+       hasSomethingToUndo: true,
+       hasSomethingToRedo: false,
+@@ -6030,8 +6079,11 @@
+       div.style.maxWidth = `${(100 * parentHeight / parentWidth).toFixed(2)}%`;
+       div.style.maxHeight = `${(100 * parentWidth / parentHeight).toFixed(2)}%`;
+     }
+-    const [tx, ty] = this.getInitialTranslation();
+-    this.translate(tx, ty);
++    // Locally restored text boxes already include the insertion offset.
++    if (!this.localAnnotationId) {
++      const [tx, ty] = this.getInitialTranslation();
++      this.translate(tx, ty);
++    }
+     bindEvents(this, div, ["keydown", "pointerdown", "dblclick"]);
+     this.#addTouchManager();
+     this.addStandaloneCommentButton();
+@@ -16017,6 +16069,9 @@
+     textDiv.setAttribute("role", "presentation");
+     textDiv.textContent = geom.str;
+     textDiv.dir = geom.dir;
++    if (style.texFont) {
++      textDiv.dataset.texFont = style.texFont;
++    }
+     if (this.#fontInspectorEnabled) {
+       textDiv.dataset.fontName = style.fontSubstitutionLoadedName || geom.fontName;
+     }
+@@ -27740,7 +27795,6 @@
+   #textLayer = null;
+   #textSelectionAC = null;
+   #textLayerDblClickAC = null;
+-  #lastPointerDownTimestamp = -1;
+   #uiManager;
+   static _initialized = false;
+   static #editorTypes = new Map([FreeTextEditor, InkEditor, StampEditor, HighlightEditor, SignatureEditor].map(type => [type._editorType, type]));
+@@ -27893,19 +27947,11 @@
+     if (this.#textLayer && !this.#textLayerDblClickAC) {
+       this.#textLayerDblClickAC = new AbortController();
+       const signal = this.#uiManager.combinedSignal(this.#textLayerDblClickAC);
+-      this.#textLayer.div.addEventListener("pointerdown", e => {
+-        const DBL_CLICK_THRESHOLD = 500;
+-        const {
+-          clientX,
+-          clientY,
+-          timeStamp
+-        } = e;
+-        const lastPointerDownTimestamp = this.#lastPointerDownTimestamp;
+-        if (timeStamp - lastPointerDownTimestamp > DBL_CLICK_THRESHOLD) {
+-          this.#lastPointerDownTimestamp = timeStamp;
+-          return;
+-        }
+-        this.#lastPointerDownTimestamp = -1;
++      // Two quick drags can be far apart. Only a real double click should
++      // enter an editor, and plain text pages need no editor hit testing.
++      this.#textLayer.div.addEventListener("dblclick", e => {
++        if (this.isEmpty || e.button !== 0) return;
++        const { clientX, clientY } = e;
+         const {
+           classList
+         } = this.div;
+@@ -27929,6 +27975,7 @@
+         const editor = this.#editors.get(id);
+         if (editor?.annotationElementId === null) {
+           stopEvent(e);
++          document.getSelection()?.removeAllRanges();
+           editor.dblclick(e);
+         }
+       }, {
+@@ -28117,7 +28164,8 @@
+       editor.isAttachedToDOM = true;
+     }
+     editor.fixAndSetPosition();
+-    editor.onceAdded(!this.#isEnabling);
++    // Restoring a local mark must not take focus or create an undo command.
++    editor.onceAdded(!this.#isEnabling && !editor.localAnnotationId);
+     this.#uiManager.addToAnnotationStorage(editor);
+     editor._reportTelemetry(editor.telemetryInitialData);
+   }
+@@ -28128,7 +28176,10 @@
+     const {
+       activeElement
+     } = document;
+-    if (editor.div.contains(activeElement) && !this.#editorFocusTimeoutId) {
++    // PDF Web Translate: a same-parent moveBefore keeps focus. Suppressing
++    // focusout until a timer runs can swallow a real click outside the note.
++    const keepsFocus = this.div.moveBefore && editor.div.parentNode === this.div;
++    if (!keepsFocus && editor.div.contains(activeElement) && !this.#editorFocusTimeoutId) {
+       editor._focusEventsAllowed = false;
+       this.#editorFocusTimeoutId = setTimeout(() => {
+         this.#editorFocusTimeoutId = null;
+@@ -28157,6 +28208,9 @@
+     }
+   }
+   addUndoableEditor(editor) {
++    if (editor.localAnnotationId) {
++      return;
++    }
+     const cmd = () => editor._uiManager.rebuild(editor);
+     const undo = () => {
+       editor.remove();
+@@ -29221,4 +29275,4 @@
+
+ export { AbortException, AnnotationEditorLayer, AnnotationEditorParamsType, AnnotationEditorType, AnnotationEditorUIManager, AnnotationLayer, AnnotationMode, AnnotationType, CSSConstants, ColorPicker, DOMSVGFactory, DrawLayer, FeatureTest, GlobalWorkerOptions, ImageKind, InvalidPDFException, MathClamp, OPS, OutputScale, PDFDataRangeTransport, PDFDateString, PDFWorker, PasswordException, PasswordResponses, PermissionFlag, PixelsPerInch, RenderingCancelledException, ResponseException, SignatureExtractor, SupportedImageMimeTypes, TextLayer, TextLayerImages, TouchManager, Util, VerbosityLevel, XfaLayer, applyOpacity, build, createValidAbsoluteUrl, fetchData, findContrastColor, getDocument, getFilenameFromUrl, getPdfFilenameFromUrl, getRGB, getRGBA, getUuid, isDataScheme, isPdfFile, isValidExplicitDest, makeArr, makeMap, makeObj, makeSet, noContextMenu, normalizeUnicode, renderRichText, setLayerDimensions, shadow, stopEvent, updateUrlHash, version };
+
+-//# sourceMappingURL=pdf.mjs.map
+\ No newline at end of file
++//# sourceMappingURL=pdf.mjs.map
+--- a/build/pdf.worker.mjs
++++ b/build/pdf.worker.mjs
+@@ -36011,6 +36011,12 @@
+           descent: font.descent,
+           vertical: font.vertical
+         };
++        // PDF selection translator: retain TeX font roles for layout hints only.
++        // Never change the native text stream used by search and copy.
++        const texFont = /(?:^|\+)(txexs|txsys|cmsy\d+|cmex\d+)$/i.exec(font.name);
++        if (texFont) {
++          textContent.styles[loadedName].texFont = texFont[1].toLowerCase();
++        }
+         if (self.options.fontExtraProperties && font.systemFontInfo) {
+           const style = textContent.styles[loadedName];
+           style.fontSubstitution = font.systemFontInfo.css;
+@@ -65451,4 +65457,4 @@
+
+ export { WorkerMessageHandler };
+
+-//# sourceMappingURL=pdf.worker.mjs.map
+\ No newline at end of file
++//# sourceMappingURL=pdf.worker.mjs.map
+--- a/web/viewer.html
++++ b/web/viewer.html
+@@ -23,7 +23,8 @@
+ <html dir="ltr" mozdisallowselectionprint>
+   <head>
+     <meta charset="utf-8" />
+-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
++    <!-- Modified for PDF 划词翻译 to attach the selection UI and PDF stream loader. -->
++    <meta name="viewport" content="width=device-width, initial-scale=1" />
+     <meta name="google" content="notranslate" />
+     <title>PDF.js viewer</title>
+
+@@ -34,10 +35,15 @@
+
+ <!-- This snippet is used in production (included from viewer.html) -->
+ <link rel="resource" type="application/l10n" href="locale/locale.json" />
++<script src="../../../review-load.js" type="module"></script>
+ <script src="../build/pdf.mjs" type="module"></script>
+
+     <link rel="stylesheet" href="viewer.css" />
++    <link rel="stylesheet" href="../../katex/katex.min.css" />
++    <link rel="stylesheet" href="../../../ui.css" />
++    <link rel="stylesheet" href="../../../page-reader.css" />
+
++  <script src="../../../reader.js" type="module"></script>
+   <script src="viewer.mjs" type="module"></script>
+   </head>
+
+@@ -347,6 +353,22 @@
+                 </span>
+               </div>
+               <div id="toolbarViewerRight" class="toolbarHorizontalGroup">
++                <button type="button" id="pdfsel-page-toggle" class="pdfsel-ui" lang="zh-CN" disabled
++                  aria-controls="pdfsel-page" aria-expanded="false" aria-label="翻译此页" title="翻译此页">
++                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
++                       stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
++                    <path d="M2 5h12M8 2v3m3.5 0C11 10 8 14 3 17m1.8-9C6 11 8 13.5 11 15m1 6 5-13 5 13m-8-4h6"/>
++                  </svg>
++                  <span>翻译此页</span>
++                </button>
++                <button id="pdfsel-page-history" class="pdfsel-ui" lang="zh-CN" type="button" hidden
++                  aria-controls="pdfsel-page-menu" aria-expanded="false" title="查看已译页面">
++                  <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor"
++                       stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
++                    <path d="M4 2.5h12v15l-6-3.8L4 17.5zM7 8l2 2 4-4"/>
++                  </svg>
++                  <span></span>
++                </button>
+                 <div id="editorModeButtons" class="toolbarHorizontalGroup">
+                   <div id="signatureProperties" class="toolbarButtonWithContainer" hidden="true">
+                     <button
+@@ -602,6 +624,11 @@
+                   </button>
+                   <div id="secondaryToolbar" class="hidden doorHangerRight menu">
+                     <div id="secondaryToolbarButtonContainer" class="menuContainer">
++                      <div class="pdfsel-ui" lang="zh-CN">
++                        <button type="button" class="pdfsel-menu-button" id="pdfsel-settings">DeepSeek 设置</button>
++                        <button type="button" class="pdfsel-menu-button" id="pdfsel-copy-source" hidden>复制原文链接</button>
++                        <button type="button" class="pdfsel-menu-button" id="pdfsel-native" hidden>用浏览器内置阅读器打开</button>
++                      </div>
+                       <button id="secondaryOpenFile" class="toolbarButton labeled" type="button" tabindex="0" data-l10n-id="pdfjs-open-file-button">
+                         <span data-l10n-id="pdfjs-open-file-button-label"></span>
+                       </button>
+@@ -800,6 +827,27 @@
+         <div id="viewerContainer" tabindex="0">
+           <div id="viewer" class="pdfViewer"></div>
+         </div>
++        <aside id="pdfsel-page" class="pdfsel-ui" lang="zh-CN" dir="ltr" aria-labelledby="pdfsel-page-title" hidden>
++          <div id="pdfsel-page-divider" role="separator" aria-orientation="vertical" aria-label="调整对照区域宽度"
++               aria-controls="pdfsel-page" tabindex="0"></div>
++          <header>
++            <h2><button id="pdfsel-page-title" type="button" aria-controls="pdfsel-page-menu" aria-expanded="false"></button></h2>
++            <span id="pdfsel-page-status" role="status"></span>
++            <button id="pdfsel-page-action" type="button" hidden></button>
++            <button id="pdfsel-page-close" type="button" title="收起译文" aria-label="收起译文">
++              <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"
++                   stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M5 15 15 5"/></svg>
++            </button>
++          </header>
++          <button id="pdfsel-page-return" type="button" hidden></button>
++          <button id="pdfsel-page-back" type="button" hidden></button>
++          <button id="pdfsel-page-pending" type="button" title="查看正在翻译的页面" hidden></button>
++          <button id="pdfsel-page-fit" type="button" hidden>原文适合宽度</button>
++          <div id="pdfsel-page-note" role="status" hidden></div>
++          <div id="pdfsel-page-list" aria-label="分段译文"></div>
++          <button id="pdfsel-page-sync" type="button" hidden></button>
++        </aside>
++        <nav class="pdfsel-ui" id="pdfsel-page-menu" popover aria-label="当前文档的已译页面" lang="zh-CN"></nav>
+       </div>
+       <!-- mainContainer -->
+
+@@ -1232,5 +1280,51 @@
+     </div>
+     <!-- outerContainer -->
+     <div id="printContainer"></div>
++    <button type="button" id="pdfsel-trigger" lang="zh-CN" aria-label="翻译选中的文字"
++      class="pdfsel-ui pdfsel-primary pdfsel-float pdfsel-trigger" hidden>翻译</button>
++    <template id="pdfsel-card">
++      <section lang="zh-CN" dir="ltr" role="dialog" aria-label="选区译文" class="pdfsel-ui pdfsel-float pdfsel-panel">
++        <header title="拖动浮窗">
++          <button type="button" class="pdfsel-switch" title="切换下一条译文" aria-label="切换下一条译文" hidden></button>
++          <h2 dir="auto"></h2>
++          <div class="pdfsel-actions">
++            <button type="button" data-action="copy" title="复制译文" aria-label="复制译文" disabled>
++              <svg viewBox="0 0 24 24" aria-hidden="true">
++                <rect x="8" y="8" width="12" height="13" rx="2.5"/>
++                <path d="M15 5.5V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h.5"/>
++              </svg>
++            </button>
++            <button type="button" data-action="retry" title="重新翻译" aria-label="重新翻译" disabled>
++              <svg viewBox="0 0 24 24" aria-hidden="true">
++                <path d="M4 10a8 8 0 1 1 1.8 7M4 4v6h6"/>
++              </svg>
++            </button>
++            <button type="button" data-action="pin" title="固定到原文" aria-label="固定到原文" aria-pressed="false">
++              <svg viewBox="0 0 24 24" aria-hidden="true">
++                <path d="M8 3h8m-7 0v6l-4 5v1h14v-1l-4-5V3m-3 12v6"/>
++              </svg>
++            </button>
++            <button type="button" data-action="close" title="关闭译文" aria-label="关闭译文">
++              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
++            </button>
++          </div>
++        </header>
++        <div class="pdfsel-result" aria-live="polite" aria-atomic="true" tabindex="0" dir="auto"></div>
++        <div class="pdfsel-message" role="status" hidden></div>
++        <button type="button" class="pdfsel-resize" data-edge="se" aria-label="调整译文框大小，方向键调整，回车恢复自动大小"
++          title="拖动调整大小，双击恢复自动大小">
++          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 12 12 4M9 12l3-3"/></svg>
++        </button>
++      </section>
++    </template>
++    <div class="pdfsel-ui pdfsel-float pdfsel-notice" role="status" id="pdfsel-notice" hidden></div>
++    <div id="pdfsel-loading" class="pdfsel-ui" role="status" lang="zh-CN" hidden>
++      <span class="visuallyHidden">正在读取 OpenReview 论文…</span>
++    </div>
++    <section id="pdfsel-empty" class="pdfsel-ui pdfsel-float pdfsel-empty" lang="zh-CN" hidden>
++      <p id="pdfsel-load-message" role="status"></p>
++      <a id="pdfsel-review-forum" class="pdfsel-secondary" target="_blank" rel="noopener noreferrer" hidden>前往论文详情页</a>
++      <button type="button" id="pdfsel-open-file" class="pdfsel-primary">打开本地 PDF</button>
++    </section>
+   </body>
+ </html>
+--- a/web/viewer.mjs
++++ b/web/viewer.mjs
+@@ -13277,7 +13277,11 @@
+       return id;
+     }
+     const index = binarySearchFirstItem(children, node => TextAccessibilityManager.#compareElementPositions(element, node) < 0);
+-    if (index === 0) {
++    if (container.moveBefore && element.parentNode === container) {
++      // Keep the active editor and its caret while sorting the reading order.
++      const next = children[index] ?? null;
++      if (element.nextSibling !== next) container.moveBefore(element, next);
++    } else if (index === 0) {
+       children[0].before(element);
+     } else {
+       children[index - 1].after(element);
+@@ -13630,10 +13634,12 @@
+     this.#selectionChangeAC = new AbortController();
+     const signal = globalAbortSignal ? AbortSignal.any([this.#selectionChangeAC.signal, globalAbortSignal]) : this.#selectionChangeAC.signal;
+     const reset = (end, textLayer) => {
+-      textLayer.append(end);
+-      end.style.width = "";
+-      end.style.height = "";
+-      textLayer.classList.remove("selecting");
++      // Avoid moving an already-positioned sentinel on every pointerup.
++      // In Chromium this includes clicks in the translator's card controls.
++      if (textLayer.lastChild !== end) textLayer.append(end);
++      if (end.style.width) end.style.width = "";
++      if (end.style.height) end.style.height = "";
++      if (textLayer.classList.contains("selecting")) textLayer.classList.remove("selecting");
+     };
+     let isPointerDown = false;
+     document.addEventListener("pointerdown", () => {
+@@ -20168,7 +20174,9 @@
+     }
+   },
+   _hasChanges() {
+-    return this.pdfDocument?.annotationStorage.size > 0 || this.pdfThumbnailViewer?.hasStructuralChanges() || this._mergedDocumentNeedsSaving === true;
++    // PDF Web Translate: keep the original warning for unsaved or unsupported edits.
++    const storage = this.pdfDocument?.annotationStorage;
++    return (storage?.hasUnsavedLocalChanges?.() ?? (storage?.size > 0)) || this.pdfThumbnailViewer?.hasStructuralChanges() || this._mergedDocumentNeedsSaving === true;
+   },
+   _initializeAnnotationStorageCallbacks(pdfDocument) {
+     if (pdfDocument !== this.pdfDocument) {
+@@ -21459,12 +21467,8 @@
+       source: window
+     }
+   });
+-  try {
+-    parent.document.dispatchEvent(event);
+-  } catch (ex) {
+-    console.error("webviewerloaded:", ex);
+-    document.dispatchEvent(event);
+-  }
++  // PDF Web Translate runs inside the extension's own PDF frame.
++  document.dispatchEvent(event);
+   PDFViewerApplication.run(config);
+ }
+ document.blockUnblockOnload?.(true);
+@@ -21476,4 +21480,4 @@
+
+ export { PDFViewerApplication, AppConstants as PDFViewerApplicationConstants, AppOptions as PDFViewerApplicationOptions };
+
+-//# sourceMappingURL=viewer.mjs.map
+\ No newline at end of file
++//# sourceMappingURL=viewer.mjs.map

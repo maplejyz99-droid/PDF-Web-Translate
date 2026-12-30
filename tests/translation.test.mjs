@@ -38,8 +38,9 @@ test("reject incomplete, empty, malformed and truncated streams", async () => {
   assert.equal(await readTranslation(json), "完整译文");
 });
 
-test("only the original selection is sent, with one request and no local hyphen changes", async t => {
+test("one request per original selection, with numeric guidance only when needed", async t => {
   const original = "We use self-\nattention. The hyperpara-\nmeters are fixed.";
+  const numeric = "We trained on 25B tokens.";
   const previous = globalThis.chrome;
   globalThis.chrome = { storage: { local: { get: async key => ({ [key]: "test-only" }) } } };
   t.after(() => {
@@ -53,8 +54,13 @@ test("only the original selection is sent, with one request and no local hyphen 
     assert.equal(options.credentials, "omit");
     assert.equal(body.stream, true);
     assert.equal(body.messages.length, 2);
+    if (body.messages[1].content === numeric) {
+      assert.match(body.messages[0].content, /25B.*不换算/);
+      return new Response(event("用 250 亿 tokens 训练。") + done);
+    }
     assert.deepEqual(body.messages[1], { role: "user", content: original });
     assert.match(body.messages[0].content, /连字符/);
+    assert.doesNotMatch(body.messages[0].content, /不换算/);
     assert.match(body.messages[0].content, /只输出译文/);
     return new Response(event("译文") + done);
   });
@@ -63,6 +69,9 @@ test("only the original selection is sent, with one request and no local hyphen 
   assert.equal(await get(original, signal), "译文");
   assert.equal(await get(original, signal), "译文");
   assert.equal(fake.mock.callCount(), 1);
+  assert.equal(await get(numeric, signal), "用 25B tokens 训练。");
+  assert.equal(await get(numeric, signal), "用 25B tokens 训练。");
+  assert.equal(fake.mock.callCount(), 2);
 });
 
 test("cache evicts least recently used, resets per document and supports explicit refresh", async () => {

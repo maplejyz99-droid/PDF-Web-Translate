@@ -2,14 +2,25 @@
 // IndexedDB preserves PDF.js typed coordinate arrays (including NaNs in ink paths).
 let database;
 function openDatabase() {
-  return database ??= new Promise((resolve, reject) => {
+  if (database) return database;
+  const opening = new Promise((resolve, reject) => {
     const request = indexedDB.open("pdfsel-annotations", 1);
     request.onupgradeneeded = () => {
       request.result.createObjectStore("marks", { keyPath: ["document", "id"] });
     };
     request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onclose = db.onversionchange = () => {
+        if (database === opening) database = null;
+        db.close();
+      };
+      resolve(db);
+    };
   });
+  database = opening;
+  opening.catch(() => { if (database === opening) database = null; });
+  return opening;
 }
 
 function loadMarks(db, key) {
@@ -98,7 +109,7 @@ async function attach(application, manager, digest) {
   let pending = false;
   let writing = false;
   let failed = false;
-  let db, key;
+  let key;
   function snapshot() {
     const marks = new Map();
     for (const [, editor] of storage) {
@@ -126,7 +137,7 @@ async function attach(application, manager, digest) {
     try {
       const marks = snapshot();
       if (marks.size !== saved.size || marks.entries().some(([id, value]) => value.signature !== saved.get(id)?.signature)) {
-        await saveChanges(db, key, saved, marks);
+        await saveChanges(await openDatabase(), key, saved, marks);
         saved = marks;
         if (!signal.aborted) notify("批注已保存在本机");
       }
@@ -149,7 +160,7 @@ async function attach(application, manager, digest) {
   }
 
   try {
-    db = await openDatabase();
+    const db = await openDatabase();
     if (signal.aborted) return;
     // A trailer ID alone may survive edits or be derived from only the first 1 KiB.
     const hash = await (digest ?? crypto.subtle.digest("SHA-256", await pdf.getData()));
@@ -157,6 +168,12 @@ async function attach(application, manager, digest) {
     const documentKey = new Uint8Array(hash).toHex();
     const marks = await loadMarks(db, documentKey);
     if (signal.aborted) return;
+    let incomplete = false;
+    application.eventBus.on("pdfselannotationrestorefailed", ({ source }) => {
+      if (source !== manager) return;
+      incomplete = true;
+      notify("部分批注未能显示，原记录已保留。请重新打开 PDF。");
+    }, { signal });
     await restore(manager, storage, marks);
     if (signal.aborted) return;
     const initial = snapshot();
@@ -170,6 +187,8 @@ async function attach(application, manager, digest) {
       if (source !== manager || !saved.has(editor.localAnnotationId)) return;
       const mark = snapshotMark(editor);
       if (mark) saved.set(editor.localAnnotationId, mark);
+      // PDF.js may have updated the title while both entries were present.
+      if (document.title.startsWith("* ")) application.setTitle();
     }, { signal });
     storage.hasUnsavedLocalChanges = () => {
       if (pending || writing || failed) return true;
@@ -184,7 +203,7 @@ async function attach(application, manager, digest) {
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) void flush();
     }, { signal });
-    if (marks.length) notify(`已恢复 ${marks.length} 处本地批注`);
+    if (marks.length && !incomplete) notify(`已恢复 ${marks.length} 处本地批注`);
     if (initial.size !== marks.length) schedule();
     application.setTitle();
   } catch {

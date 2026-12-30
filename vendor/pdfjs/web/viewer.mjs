@@ -13277,7 +13277,11 @@ class TextAccessibilityManager {
       return id;
     }
     const index = binarySearchFirstItem(children, node => TextAccessibilityManager.#compareElementPositions(element, node) < 0);
-    if (index === 0) {
+    if (container.moveBefore && element.parentNode === container) {
+      // Keep the active editor and its caret while sorting the reading order.
+      const next = children[index] ?? null;
+      if (element.nextSibling !== next) container.moveBefore(element, next);
+    } else if (index === 0) {
       children[0].before(element);
     } else {
       children[index - 1].after(element);
