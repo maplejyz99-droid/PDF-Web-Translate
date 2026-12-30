@@ -57,7 +57,11 @@ function lineFrom(runs) {
     // The root drawn below a raised numerator belongs to a fraction.
     const fraction = run.text === "√" && prev?.text === "1" && run.left < prev.left &&
       run.base > prev.base + run.h * .22;
-    text += (fraction ? "/" : needsSpace ? " " : "") + run.text;
+    if (run.denominator) text += "/(";
+    else if (fraction) text += "/";
+    else if (needsSpace) text += " ";
+    text += run.text;
+    if (run.endDenominator) text += ")";
     prev = run;
   }
   return { ...box(runs), runs, base: main.base, h: main.h, text: text.trim() };
@@ -97,7 +101,7 @@ function physicalLines(runs, width, size) {
     if (row.length) lines.push(lineFrom(row));
     row = [];
   };
-  for (const run of runs) {
+  for (const [index, run] of runs.entries()) {
     if (marks.has(run)) { flush(); continue; }
     if (row.length) {
       const start = row[0], last = row.at(-1);
@@ -108,7 +112,22 @@ function physicalLines(runs, width, size) {
       const wideGap = move > Math.max(2.3 * size, width * .05) ||
         (move >= size * 1.28 && last.right <= width * .51 && run.left > width * .49 && row.length > 0);
       const returnBelow = /[√∑]/.test(run.text) && move > -3 * size && dy < size * .65;
-      if (dy > size * (ornament ? .96 : .47) || move < -1.6 * size && !returnBelow || wideGap) flush();
+      // A fraction of norms after an equals sign (e.g. ‖Y‖ over ‖W‖‖X‖).
+      // A backwards step alone can also be a paired superscript/subscript.
+      if (move < -1.6 * size && move > -6 * size && start.h > size * .87 &&
+          run.h < .84 * size && last.h < .84 * size && last.base < start.base - .32 * size &&
+          run.base > start.base + .24 * size && dy < size * .65 &&
+          /[∥‖]$/.test(last.text) && /^[∥‖]/.test(run.text)) {
+        let k = row.length - 1;
+        while (k > 0 && Math.abs(row[k - 1].base - last.base) < size * .15) k--;
+        if (k > 0 && /=$/.test(row[k - 1].text) && /^[∥‖]/.test(row[k].text) && row[k].left < run.left + size) {
+          let j = index;
+          while (j + 1 < runs.length && Math.abs(runs[j + 1].base - run.base) < size * .15 &&
+              runs[j + 1].left - runs[j].right < size * .4 && runs[j + 1].left >= runs[j].left) j++;
+          if (/[∥‖]$/.test(runs[j].text)) run.denominator = runs[j].endDenominator = true;
+        }
+      }
+      if (dy > size * (ornament ? .96 : .47) || move < -1.6 * size && !returnBelow && !run.denominator || wideGap) flush();
     }
     row.push(run);
   }
@@ -197,6 +216,7 @@ function excludeCells(lines, size) {
 function classify(line, size, height) {
   if (line.kind) return line.kind;
   const { text, h, base } = line;
+  if (base < height * .115 && /^(?:published as a conference paper at|under review as a conference paper at)\s+[A-Z]+\s+\d{4}$/i.test(text)) return "skip";
   if (base < height * .08 && h < size * .87 || base > height * .94 && h < size * .91) return "skip";
   if (caption.test(text)) return "caption";
   if ((section.test(text) || /^(abstract|references|acknowledg(e)?ments|摘要|参考文献)$/i.test(text)) &&

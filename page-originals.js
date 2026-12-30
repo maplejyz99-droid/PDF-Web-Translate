@@ -41,26 +41,41 @@ export function originalRow(block, row, body, page) {
   return { row, canvas, zoom, fallback, width, height, left, top };
 }
 
-export function renderOriginals(pdf, number, rows) {
+export function renderOriginals(pdf, number, rows, list) {
   const originals = rows.filter(r => r.canvas);
   if (!originals.length) return;
-  let cancelled = false, task;
+  const pending = new Map(originals.map(item => [item.row, item]));
+  const queue = new Set();
+  let cancelled = false, painting = false, task, page;
+  const observer = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      const item = pending.get(target);
+      if (isIntersecting && item) queue.add(item);
+      else queue.delete(item);
+    }
+    if (!painting && !cancelled && queue.size) void paint();
+  }, { root: list, rootMargin: "64px 0px" });
+  for (const row of pending.keys()) observer.observe(row);
+
+  // Keep the memory budget for the whole pane, even when opening in the middle.
+  const area = originals.reduce((sum, item) => sum + item.width * item.height, 0);
+  const maxScale = Math.min(4, Math.sqrt(6000000 / area));
   async function paint() {
-    const page = await pdf.getPage(number);
-    if (cancelled) return;
-    // Share the pixel budget across crops so two large tables cannot
-    // leave all subsequent equations with a zero-sized bitmap.
-    const area = originals.reduce((sum, item) => sum + item.width * item.height, 0);
-    const maxScale = Math.min(4, Math.sqrt(6000000 / area));
-    for (const item of originals) {
-      if (cancelled) return;
+    painting = true;
+    for (const item of queue) {
+      if (cancelled) break;
+      queue.delete(item);
+      pending.delete(item.row);
+      observer.unobserve(item.row);
       const { canvas, width, height, left, top } = item;
       const scale = Math.min(maxScale, 2100 / width, 1600 / height);
       if (width <= 0 || height <= 0 || !(scale > 0)) { item.fallback(); continue; }
-      const viewport = page.getViewport({ scale, rotation: 0 });
-      canvas.width = Math.ceil(width * scale);
-      canvas.height = Math.ceil(height * scale);
       try {
+        page ??= await pdf.getPage(number);
+        if (cancelled) break;
+        const viewport = page.getViewport({ scale, rotation: 0 });
+        canvas.width = Math.ceil(width * scale);
+        canvas.height = Math.ceil(height * scale);
         task = page.render({ canvas, viewport, annotationMode: 0,
           transform: [1, 0, 0, 1, -left * viewport.width, -top * viewport.height] });
         await task.promise;
@@ -72,12 +87,12 @@ export function renderOriginals(pdf, number, rows) {
         task = null;
       }
     }
+    painting = false;
   }
-  paint().catch(() => {
-    if (!cancelled) for (const item of originals) item.fallback();
-  });
   return () => {
     cancelled = true;
+    observer.disconnect();
+    queue.clear();
     task?.cancel();
     for (const { canvas } of originals) canvas.width = 0;
   };

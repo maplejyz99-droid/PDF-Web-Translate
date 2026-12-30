@@ -17,6 +17,23 @@ test("streaming emits prose immediately and buffers only incomplete math", () =>
   assert.equal(nextPart("\\(x=y\\tag{1}\\)").display, true);
 });
 
+test("streaming accepts paired extra escapes and repeated math wrappers without consuming prose", () => {
+  for (const [left, right] of [["\\(", "\\)"], ["\\\\(", "\\\\)"], ["\\(\\(", "\\)\\)"],
+    ["\\\\[", "\\\\]"], ["\\[\\[", "\\]\\]"]]) {
+    const tex = "1/\\sqrt{d_k}", formula = left + tex + right;
+    for (let i = 1; i < formula.length; i++) assert.equal(nextPart(formula.slice(0, i)), null);
+    assert.deepEqual(nextPart(formula + "之后"), { text: formula, tex, display: left.endsWith("[") });
+    assert.equal(nextPart("之前" + left).text, "之前");
+    assert.equal(nextPart(left + tex, true).broken, true);
+  }
+  assert.equal(nextPart("前文\\\\").text, "前文");
+  assert.equal(nextPart("\\(a\\)\\(b\\)").tex, "a");
+  assert.equal(nextPart("\\\\(\\\\frac{1}{\\\\sqrt{d_k}}\\\\)").tex, "\\frac{1}{\\sqrt{d_k}}");
+  const matrix = "\\begin{matrix}a&b\\\\c&d\\end{matrix}";
+  assert.equal(nextPart("\\\\[" + matrix + "\\\\]").tex, matrix);
+  assert.equal(nextPart("\\\\(x\\)", true).broken, true);
+});
+
 test("narrow panel wraps only at top-level boundaries, retaining number and nested math", () => {
   const a = "\\mathcal E_i=\\operatorname{TopK}_e\\left(s_{i,e}+b_e,k\\right),";
   const b = "g_{i,e}=\\gamma\\frac{s_{i,e}}{\\sum_{e'\\in\\mathcal E_i}s_{i,e'}},";

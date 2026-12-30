@@ -1,6 +1,7 @@
 // Optional integration check. Node's simulated DOM cannot reproduce native
 // Chromium drag selection, and synthetic Selection.addRange would bypass it.
 import assert from "node:assert/strict";
+import { singlePagePdf } from "./pdf-fixture.mjs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -19,19 +20,7 @@ function fixture() {
     [310, 592, "Right column first."],
     [100, 592, "A column of text that ends near the gap."],
   ].map(([x, y, s]) => "BT /F 11 Tf " + x + " " + y + " Td (" + s + ") Tj ET\n").join("");
-  const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> >>",
-    "<< /Length " + text.length + " >>\nstream\n" + text + "endstream",
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>",
-  ];
-  let pdf = "%PDF-1.4\n", table = "0000000000 65535 f \n";
-  for (const [i, body] of objects.entries()) {
-    table += String(pdf.length).padStart(10, "0") + " 00000 n \n";
-    pdf += (i + 1) + " 0 obj\n" + body + "\nendobj\n";
-  }
-  return pdf + "xref\n0 6\n" + table + "trailer\n<< /Root 1 0 R /Size 6 >>\nstartxref\n" + pdf.length + "\n%%EOF\n";
+  return singlePagePdf(text);
 }
 
 const temp = await mkdtemp(join(tmpdir(), "pdfsel-native-"));

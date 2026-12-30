@@ -1,31 +1,17 @@
-import { API_KEY_SETTING, createTranslator, isTerm } from "./deepseek.js";
+import { API_KEY_SETTING, createTranslator, isTerm, translationIssue } from "./deepseek.js";
 import { saveTiming, startTiming } from "./timings.js";
 import { createRenderer } from "./math.js";
+import { enableGeometry } from "./card-geometry.js";
+import { streamPaint } from "./stream-paint.js";
+import { makeSourceMark, mountSourceMark } from "./source-mark.js";
 import { captureOriginals } from "./math-layout.js";
 import { markLineEnds } from "./line-ends.js";
 import {
   capturePin, choosePosition, intersection, locate, pinAnchor, pinRect,
-  measureColumns, readSelection, readingArea, resizeRect, samePassage,
+  measureColumns, readSelection, readingArea, samePassage,
 } from "./placement.js";
 
 const SOURCE_COLORS = ["#13a378", "#8760df", "#e18621", "#228ed2", "#dc5781", "#799b24"];
-const SVG = "http://www.w3.org/2000/svg";
-
-// One filled path per page keeps overlapping PDF glyph boxes the same shade.
-// The normalised viewBox scales with the paper without any work on scroll.
-export function makeSourceMark({ number, lines }, color) {
-  const svg = document.createElementNS(SVG, "svg");
-  svg.classList.add("pdfsel-source");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("viewBox", "0 0 1 1");
-  svg.setAttribute("preserveAspectRatio", "none");
-  const path = document.createElementNS(SVG, "path");
-  path.setAttribute("fill", color);
-  path.setAttribute("d", lines.map(({ left, right, top, bottom }) =>
-    `M${left} ${top}H${right}V${bottom}H${left}Z`).join(""));
-  svg.append(path);
-  return { number, svg, path };
-}
 
 function position(element, rect) {
   element.style.left = `${rect.left}px`;
@@ -89,11 +75,8 @@ export function enableTranslations({ eventBus, pdfViewer }) {
   // again. Reattach the same marks, without writing to its annotation storage.
   function mountMarks(card, pageNumber) {
     const angle = pdfViewer.pagesRotation - card.selection.rotation;
-    for (const { number, svg, path } of card.marks) {
-      if (pageNumber && pageNumber !== number) continue;
-      path.setAttribute("transform", `rotate(${angle} .5 .5)`);
-      const wrapper = pdfViewer.getPageView(number - 1)?.div.querySelector(".canvasWrapper");
-      if (wrapper && svg.parentNode !== wrapper) wrapper.append(svg);
+    for (const mark of card.marks) {
+      if (!pageNumber || pageNumber === mark.number) mountSourceMark(mark, pdfViewer, angle);
     }
   }
 
@@ -283,7 +266,6 @@ export function enableTranslations({ eventBus, pdfViewer }) {
     if (current === card) current = null;
     card.stack = null;
     card.request?.abort();
-    cancelAnimationFrame(card.paint);
     clearTimeout(card.feedback);
     card.panel.remove();
     schedule();
@@ -321,104 +303,6 @@ export function enableTranslations({ eventBus, pdfViewer }) {
     schedule();
   }
 
-  function enableGeometry(card) {
-    const { panel, header } = card;
-    const grip = panel.querySelector('[data-edge="se"]');
-    for (const edge of ["n", "s", "e", "w", "nw", "sw", "ne"]) {
-      const handle = document.createElement("span");
-      handle.className = "pdfsel-resize";
-      handle.dataset.edge = edge;
-      handle.setAttribute("aria-hidden", "true");
-      panel.append(handle);
-    }
-    function applyRect(rect) {
-      card.autoLimit = null;
-      if (card.pinPoint) {
-        const point = capturePin(pdfViewer, card.pinPoint.number, rect);
-        if (point) card.pinPoint = point;
-      } else {
-        card.manual = { x: rect.left, y: rect.top };
-      }
-      schedule();
-    }
-    function resize(start, edges, dx, dy) {
-      const rect = resizeRect(start, edges, dx, dy, readingArea(container, toolbar));
-      card.size = { width: rect.right - rect.left, height: rect.bottom - rect.top };
-      applyRect(rect);
-    }
-    function reset() {
-      card.size = null;
-      card.autoLimit = null;
-      if (!card.pinPoint) card.manual = null;
-      schedule();
-    }
-
-    // A long streaming answer can change sides as it grows. Keep the
-    // buttons stationary from pointer entry until the pointer leaves.
-    const controls = panel.querySelector(".pdfsel-actions");
-    const hold = () => {
-      if (card.held) return;
-      const { left: x, top: y } = panel.getBoundingClientRect();
-      card.held = { x, y };
-    };
-    controls.addEventListener("pointerenter", hold);
-    controls.addEventListener("pointerdown", hold);
-    controls.addEventListener("pointerleave", () => {
-      card.held = null;
-      if (card === current && !card.manual) schedule();
-    });
-
-    let drag;
-    panel.addEventListener("pointerdown", event => {
-      if (event.button !== 0 || drag) return;
-      const handle = event.target.closest("[data-edge]");
-      if (!handle && (!header.contains(event.target) || event.target.closest("button"))) return;
-      event.preventDefault();
-      drag = {
-        id: event.pointerId, edges: handle?.dataset.edge,
-        start: panel.getBoundingClientRect(), x: event.clientX, y: event.clientY,
-      };
-      (handle ?? header).setPointerCapture(event.pointerId);
-    });
-    panel.addEventListener("pointermove", event => {
-      if (drag?.id !== event.pointerId) return;
-      const { start, edges } = drag;
-      const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
-      if (!card.dragging && Math.abs(dx) + Math.abs(dy) < 2) return;
-      card.dragging = true;
-      if (edges) {
-        resize(start, edges, dx, dy);
-      } else {
-        const area = readingArea(container, toolbar);
-        const left = Math.max(area.left, Math.min(start.left + dx, area.right - start.width));
-        const top = Math.max(area.top, Math.min(start.top + dy, area.bottom - start.height));
-        applyRect({ left, top, right: left + start.width });
-      }
-    });
-    panel.addEventListener("lostpointercapture", event => {
-      if (drag?.id !== event.pointerId) return;
-      drag = null;
-      card.dragging = false;
-      schedule();
-    });
-    panel.addEventListener("dblclick", event => {
-      if (event.target.closest("[data-edge]")) reset();
-    });
-    grip.addEventListener("click", event => {
-      if (!event.detail) reset();
-    });
-    grip.addEventListener("keydown", event => {
-      const step = event.shiftKey ? 40 : 12;
-      const change = {
-        ArrowRight: [step, 0], ArrowLeft: [-step, 0], ArrowUp: [0, -step], ArrowDown: [0, step],
-      }[event.key];
-      if (!change) return;
-      event.preventDefault();
-      event.stopPropagation();
-      resize(panel.getBoundingClientRect(), "se", ...change);
-    });
-  }
-
   function feedback(card, text, temporary = false) {
     clearTimeout(card.feedback);
     card.message.textContent = text;
@@ -439,7 +323,7 @@ export function enableTranslations({ eventBus, pdfViewer }) {
     if (refresh) result.scrollTop = 0;
     result.setAttribute("aria-busy", "true");
     panel.classList.add("is-loading");
-    let latest = "", success = false, shared = false, suspect = false;
+    let success = false, shared = false, suspect = false;
     let marksQueued = false;
     function queueMarks() {
       if (marksQueued || refresh) return;
@@ -451,25 +335,18 @@ export function enableTranslations({ eventBus, pdfViewer }) {
         mountMarks(card);
       });
     }
-    const paint = () => {
-      card.paint = 0;
+    const paint = streamPaint((value, final) => {
       if (signal.aborted) return;
-      if (render(latest).visible) timing.write();
+      const state = render(value, final);
+      if (state.visible) timing.write();
       schedule();
-    };
+      return state;
+    });
     try {
       const update = partial => {
         if (signal.aborted) return;
-        if (!latest) {
-          // Never hold the first readable chunk for a frame. Batch later deltas.
-          timing.receive();
-          latest = partial;
-          if (render(partial).visible) timing.write();
-          schedule();
-        } else {
-          latest = partial;
-          if (!card.paint) card.paint = requestAnimationFrame(paint);
-        }
+        if (paint.latest === undefined) timing.receive();
+        paint.update(partial);
       };
       card.translation = await translate(selection.text, signal, update, refresh, (sent, joined) => {
         shared = joined;
@@ -477,9 +354,7 @@ export function enableTranslations({ eventBus, pdfViewer }) {
         queueMarks();
       }, () => { suspect = true; }, selection.layout);
       if (signal.aborted) return;
-      if (!latest) update(card.translation); // cache hit
-      const { visible, broken } = render(card.translation, true);
-      if (visible) timing.write();
+      const { broken } = paint.update(card.translation, true);
       card.warning = [
         suspect && "译文可能遗漏数值或文献引用，请核对原文。",
         broken && "部分公式未能完整排版，请核对原式。",
@@ -488,12 +363,18 @@ export function enableTranslations({ eventBus, pdfViewer }) {
       success = true;
     } catch (error) {
       if (signal.aborted) return;
-      const message = error instanceof Error ? error.message : "翻译失败，请重试。";
-      createRenderer(result, card.originals)(previous || latest, true);
+      const { message, settings } = translationIssue(error);
+      createRenderer(result, card.originals)(previous || paint.latest || "", true);
       feedback(card, previous ? `已保留上次译文。${message}` : message);
+      if (settings) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = settings;
+        button.addEventListener("click", () => void chrome.runtime.openOptionsPage());
+        card.message.append(button);
+      }
     } finally {
-      cancelAnimationFrame(card.paint);
-      card.paint = 0;
+      paint.cancel();
       if (!signal.aborted) {
         const row = timing.finish(success, refresh);
         queueMarks(); // cache hit or local validation error, no fetch
@@ -543,7 +424,7 @@ export function enableTranslations({ eventBus, pdfViewer }) {
     pdfViewer.clearSelection();
     const term = isTerm(selection.text);
     const heading = panel.querySelector("h2");
-    heading.textContent = term ? selection.text : "选区译文";
+    heading.textContent = term ? selection.text.replaceAll("-", "\u2011") : "选区译文";
     heading.title = selection.text.slice(0, 160);
     panel.classList.toggle("is-term", term);
     const raise = () => activate(card);
@@ -576,7 +457,9 @@ export function enableTranslations({ eventBus, pdfViewer }) {
       card.copy.removeAttribute("aria-busy");
       if (cards.has(card) && !card.request && card.translation === text) feedback(card, message, true);
     });
-    enableGeometry(card);
+    enableGeometry(card, {
+      pdfViewer, schedule, getArea: () => readingArea(container, toolbar), isCurrent: () => card === current,
+    });
     current = card;
     cards.add(card);
     document.body.append(panel);

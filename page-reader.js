@@ -1,114 +1,16 @@
-import { API_KEY_SETTING } from "./deepseek.js";
+import { API_KEY_SETTING, translationIssue } from "./deepseek.js";
 import { missingReference } from "./academic.js";
 import { createRenderer } from "./math.js";
 import { absolute, pageBox } from "./placement.js";
-import { makeSourceMark } from "./translations.js";
+import { makeSourceMark, mountSourceMark } from "./source-mark.js";
+import { streamPaint } from "./stream-paint.js";
+import { splitView } from "./page-split.js";
+import { readingPosition } from "./page-position.js";
 import { extractPage, translatePage } from "./page-translation.js";
 import { isOriginal } from "./page-layout.js";
 import { originalRow, renderOriginals } from "./page-originals.js";
 
 const control = id => document.getElementById("pdfsel-page" + (id ? "-" + id : ""));
-const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
-
-// Resize the scroll port, leaving the PDF.js toolbar and annotation layers intact.
-// PDF.js refits the current zoom preset on resize, preserving manual zoom.
-function splitView(panel, { eventBus, pdfViewer, viewsManager }) {
-  const root = panel.parentElement;
-  const divider = control("divider");
-  const narrow = matchMedia("(max-width: 1050px)");
-  let preferred, start, frame, settle, restoreOutline = false, resizing = false;
-  function fitOutline() {
-    if (!panel.hidden && narrow.matches) {
-      if (viewsManager?.isOpen) {
-        viewsManager.close();
-        restoreOutline = true;
-      }
-    } else if (restoreOutline) {
-      restoreOutline = false;
-      viewsManager.open();
-    }
-  }
-  viewsManager?.toggleButton.addEventListener("click", () => { restoreOutline = false; });
-  function resize() {
-    if (panel.hidden) return;
-    const sidebar = viewsManager?.isOpen && root.clientWidth > 840 ? viewsManager.width || 0 : 0;
-    const room = root.clientWidth - sidebar;
-    const max = Math.max(250, room - 320), min = Math.min(280, max);
-    const width = clamp(preferred ?? Math.min(460, Math.round(room * .34)), min, max);
-    root.style.setProperty("--pdfsel-width", width + "px");
-    for (const [name, value] of Object.entries({ min, max, now: width })) {
-      divider.setAttribute("aria-value" + name, value);
-    }
-  }
-  // A sidebar animation and PDF zoom can each cause a second scroll even
-  // when the reader hasn't moved. Follow only genuine reading scrolls.
-  function settling() {
-    if (panel.hidden) return;
-    resizing = true;
-    cancelAnimationFrame(settle);
-    settle = requestAnimationFrame(() => {
-      settle = requestAnimationFrame(() => { resizing = false; });
-    });
-  }
-  eventBus.on("scalechanging", settling);
-  function refit() {
-    const number = pdfViewer.currentPageNumber;
-    settling();
-    cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(() => {
-      const keepPage = pdfViewer.currentPageNumber === number;
-      eventBus.dispatch("resize", { source: window });
-      // When a whole page fits after shrinking, PDF.js can nominate the
-      // next page even though the user hasn't scrolled.
-      if (keepPage && number && number !== pdfViewer.currentPageNumber && pdfViewer.getPageView(number - 1)) {
-        pdfViewer.currentPageNumber = number;
-      }
-    });
-  }
-  divider.addEventListener("pointerdown", event => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    start = { x: event.clientX, width: panel.offsetWidth };
-    divider.setPointerCapture(event.pointerId);
-  });
-  divider.addEventListener("pointermove", event => {
-    if (!start || !divider.hasPointerCapture(event.pointerId)) return;
-    preferred = Math.round(start.width + start.x - event.clientX);
-    resize();
-  });
-  divider.addEventListener("lostpointercapture", () => {
-    start = null;
-    preferred = panel.offsetWidth;
-    refit();
-  });
-  divider.addEventListener("keydown", event => {
-    if (event.key === "Enter") preferred = undefined;
-    else if (event.key === "ArrowLeft") preferred = panel.offsetWidth + 24;
-    else if (event.key === "ArrowRight") preferred = panel.offsetWidth - 24;
-    else return;
-    event.preventDefault();
-    resize();
-    refit();
-  });
-  function onResize() {
-    if (panel.hidden) return;
-    fitOutline();
-    resize();
-    refit();
-  }
-  eventBus.on("sidebarviewchanged", () => {
-    if (!panel.hidden) { resize(); refit(); }
-  });
-  function show(open) {
-    if (open === !panel.hidden) return;
-    panel.hidden = !open;
-    root.classList.toggle("pdfsel-reading", open);
-    fitOutline();
-    resize();
-    refit();
-  }
-  return { onResize, show, get resizing() { return resizing; } };
-}
 
 function createRow(block, page) {
   const row = document.createElement("div"), body = document.createElement("div");
@@ -120,18 +22,16 @@ function createRow(block, page) {
   row.setAttribute("role", "button");
   row.tabIndex = 0;
   const render = createRenderer(body);
-  function update() {
-    if (block.value) {
-      const { broken } = render(block.value, block.done);
-      if (block.done && (broken || missingReference(block.text, block.value))) {
-        const note = document.createElement("small");
-        note.textContent = broken ? "公式排版可能不完整，点击核对原文" : "数值或引用可能不完整，点击核对原文";
-        row.append(note);
-      }
+  const paint = streamPaint((value, done) => {
+    const { broken } = render(value, done);
+    if (done && (broken || missingReference(block.text, value))) {
+      const note = document.createElement("small");
+      note.textContent = broken ? "公式排版可能不完整，点击核对原文" : "数值或引用可能不完整，点击核对原文";
+      row.append(note);
     }
-  }
-  update();
-  return { row, update };
+  });
+  if (block.value) paint.update(block.value, block.done);
+  return { row, update: paint.update, cancel: paint.cancel };
 }
 
 export async function enablePageReader(application) {
@@ -144,7 +44,8 @@ export async function enablePageReader(application) {
   const panel = control(), toggle = control("toggle"), list = control("list");
   const title = control("title"), status = control("status"), back = control("return");
   const action = control("action"), note = control("note");
-  split = splitView(panel, application);
+  const position = readingPosition(list);
+  split = splitView(panel, application, reconcile);
   const cache = new Map();
   let entry, controller, rows = [], mark, followFrame, ignoreScroll = false, cancelPaint;
 
@@ -193,13 +94,13 @@ export async function enablePageReader(application) {
     list.setAttribute("aria-busy", !!controller);
     progress();
     action.hidden = !controller && (!same || !entry.error);
-    action.textContent = controller ? "停止" : "重试";
+    action.textContent = controller ? "停止" : entry.settings || "重试";
     note.hidden = !entry.error;
     note.textContent = entry.error || "";
   }
 
   function progress() {
-    status.textContent = entry.total ? entry.finished + " / " + entry.total + " 段" :
+    status.textContent = entry.total ? "已译 " + entry.finished + " / " + entry.total + " 段" :
       controller ? "提取中" : entry.blocks.length ? "原文" : "";
   }
 
@@ -213,9 +114,7 @@ export async function enablePageReader(application) {
 
   function mount() {
     if (!mark || panel.hidden) return;
-    const wrapper = page()?.querySelector(".canvasWrapper");
-    mark.path.setAttribute("transform", "rotate(" + rotation() + " .5 .5)");
-    if (wrapper && mark.svg.parentNode !== wrapper) wrapper.append(mark.svg);
+    mountSourceMark(mark, pdfViewer, rotation());
   }
 
   function activate(block, reveal) {
@@ -230,15 +129,10 @@ export async function enablePageReader(application) {
       mark.svg.classList.add("pdfsel-page-mark");
       mount();
     }
-    if (reveal) {
-      const item = row.getBoundingClientRect(), bounds = list.getBoundingClientRect();
-      if (item.top < bounds.top || item.bottom > bounds.bottom) {
-        list.scrollTop += item.top - bounds.top - Math.min(40, list.clientHeight * .12);
-      }
-    }
+    if (reveal) position.select(block.id);
   }
 
-  function locate(block) {
+  function locate(block, clicked = true) {
     if (!block) return;
     // Keep the requested paragraph selected across this programmatic scroll.
     ignoreScroll = true;
@@ -246,6 +140,7 @@ export async function enablePageReader(application) {
       pdfViewer.currentPageNumber = entry.number;
     }
     activate(block, false);
+    if (clicked) position.select(block.id, true);
     const box = pageBox(page()), rect = absolute(block.bounds, box, rotation());
     const port = container.getBoundingClientRect();
     const top = Math.max(box.top, Math.min(rect.top - container.clientHeight * .22,
@@ -274,9 +169,14 @@ export async function enablePageReader(application) {
       const score = gap + (otherColumn ? 55 : 0);
       if (score < distance - 1) { best = block; distance = score; }
     }
-    if (best && best !== entry.active) activate(best, true);
+    if (best && (best !== entry.active || initial)) activate(best, true);
   }
 
+  for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) {
+    container.addEventListener(type, () => {
+      if (entry && panel.hidden) entry.moved = true;
+    }, { passive: true });
+  }
   container.addEventListener("scroll", () => {
     if (!panel.hidden && !ignoreScroll && !split.resizing && !followFrame) {
       followFrame = requestAnimationFrame(() => follow());
@@ -324,7 +224,27 @@ export async function enablePageReader(application) {
     });
   }
 
+  function reconcile(fitting) {
+    if (!entry?.blocks.length || panel.hidden || !page()?.isConnected) return;
+    if (fitting === entry.number && entry.active && entry.number !== pdfViewer.currentPageNumber) {
+      locate(entry.active, false);
+    }
+    if (entry.number !== pdfViewer.currentPageNumber) return;
+    if (!entry.active) return follow(true);
+    const rect = absolute(entry.active.bounds, pageBox(page()), rotation());
+    const port = container.getBoundingClientRect();
+    if (rect.bottom <= port.top || rect.top >= port.bottom) {
+      // Preserve the user's last explicit choice across reflow. If they
+      // navigated away while closed, resume from the newly visible text.
+      if (entry.moved) follow(true);
+      else locate(entry.active, false);
+    }
+    entry.moved = false;
+  }
+
   function releaseRows() {
+    position.detach();
+    for (const item of rows) item.cancel?.();
     cancelAnimationFrame(followFrame);
     followFrame = 0;
     cancelPaint?.();
@@ -341,16 +261,18 @@ export async function enablePageReader(application) {
     if (panel.hidden || !entry.blocks.length) return;
     rows = entry.blocks.map(block => createRow(block, entry));
     list.replaceChildren(...rows.map(({ row }) => row));
-    cancelPaint = renderOriginals(pdfViewer.pdfDocument, entry.number, rows);
-    list.scrollTop = entry.offset ?? 0;
+    position.attach(rows, entry.anchor);
+    cancelPaint = renderOriginals(pdfViewer.pdfDocument, entry.number, rows, list);
     if (entry.active) activate(entry.active, false);
     else follow(true);
+    if (!split.resizing) reconcile();
   }
 
   function clearPartial() {
     for (const block of entry.blocks) {
       if (!block.done && block.value) {
         block.value = "";
+        rows[block.id - 1]?.cancel();
         rows[block.id - 1]?.row.querySelector("div").replaceChildren();
       }
     }
@@ -369,7 +291,7 @@ export async function enablePageReader(application) {
     controller = new AbortController();
     const { signal } = controller;
     const job = entry;
-    entry.error = "";
+    entry.settings = entry.error = "";
     header();
     try {
       if (!job.blocks.length) {
@@ -381,7 +303,7 @@ export async function enablePageReader(application) {
       await translatePage(job.blocks, signal, (block, value, done) => {
         block.value = value;
         block.done = done;
-        rows[block.id - 1]?.update();
+        rows[block.id - 1]?.update(value, done);
         if (done) {
           job.finished++;
           progress();
@@ -393,7 +315,9 @@ export async function enablePageReader(application) {
     } catch (error) {
       if (signal.aborted) return;
       controller.abort();
-      job.error = error.message || "翻译失败，请重试。";
+      const issue = translationIssue(error, true);
+      job.error = issue.message;
+      job.settings = issue.settings;
       // Do not leave malformed or incomplete output looking like a translation.
       clearPartial();
     }
@@ -404,7 +328,7 @@ export async function enablePageReader(application) {
   }
 
   function close() {
-    entry.offset = list.scrollTop;
+    entry.anchor = position.save();
     releaseRows();
     split.show(false);
     header();
@@ -413,8 +337,9 @@ export async function enablePageReader(application) {
   control("close").addEventListener("click", close);
   action.addEventListener("click", () => {
     if (controller) stop();
+    else if (entry?.settings) void chrome.runtime.openOptionsPage();
     else if (entry?.error && entry.number === pdfViewer.currentPageNumber) {
-      entry.offset = list.scrollTop;
+      entry.anchor = position.save();
       void run(pdfViewer.pdfDocument);
     }
   });
@@ -423,9 +348,10 @@ export async function enablePageReader(application) {
   function openPage(number) {
     const pdf = pdfViewer.pdfDocument;
     if (!pdf) return;
-    if (entry && !panel.hidden) entry.offset = list.scrollTop;
+    if (entry && !panel.hidden) entry.anchor = position.save();
     if (entry?.number !== number) stop();
     const cached = cache.get(number);
+    if (cached && entry !== cached) cached.moved = true;
     entry = cached ?? { number, blocks: [], finished: 0 };
     cache.set(number, entry);
     split.show(true);
@@ -444,7 +370,10 @@ export async function enablePageReader(application) {
     toggle.disabled = false;
     header();
   });
-  eventBus.on("pagechanging", header);
+  eventBus.on("pagechanging", () => {
+    if (panel.hidden && entry && pdfViewer.currentPageNumber !== entry.number) entry.moved = true;
+    header();
+  });
   function reset() {
     stop();
     releaseRows();

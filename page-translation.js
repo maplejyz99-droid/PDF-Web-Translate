@@ -32,7 +32,7 @@ const instructions = [
   "保留标题编号、图表编号、引用、脚注标记、数值单位、比较方向和限定语。页首页尾的残句只译已有部分，切勿补写前后页或独立公式。",
   "比较两种方法时核准修饰范围。遇到 A is identical to B except for X，优先译为「除 X 外，A 与 B 相同」，不要猜测哪一方多了 X。",
   "按上下文合并排版断词，保留复合词连字符。保留 token、tokens、模型名和专名，其他词照常翻译，学术中文简洁自然。",
-  "数学式和上下标用 \\( ... \\) 包裹。请区分根号内外、分母和上下标。文献引用用原格式。",
+  "文献引用用原格式。行内变量、希腊字母、上下标和算式逐一写成 LaTeX，用单层 \\( ... \\) 包裹。保留根号和分母的完整范围。",
 ].join("\n");
 
 export function batches(blocks) {
@@ -92,7 +92,14 @@ export async function translatePage(blocks, signal, write, request = streamTrans
       signal.throwIfAborted();
       const group = groups.shift();
       const content = group.map(({ id, text, layout }) => ({ id, text, math: layout || undefined }));
-      const system = instructions + termHints(group.map(b => b.text).join("\n"));
+      // Original PDF crops do not have translations. Spell out the gaps
+      // instead of relying on the model to infer which IDs to skip.
+      const gaps = group.some((b, i) => i && b.id !== group[i - 1].id + 1);
+      const markers = gaps ? "\n本批只输出以下段首标记，各用一次，按顺序逐行翻译。" +
+        group.map(b => "@@" + b.id + "@@").join(" ") : "";
+      const hint = group.some(b => b.layout) ?
+        "\n按 math 恢复上下标，勿照抄扁平字符。例如 \\(u_i^\\top v_t\\)、\\(\\frac{a}{bc}\\)。不要在 LaTeX 外重复公式。" : "";
+      const system = instructions + termHints(group.map(b => b.text).join("\n")) + markers + hint;
       const decode = pageDecoder(group, (block, value, done) => {
         signal.throwIfAborted();
         write(block, value, done);

@@ -11,6 +11,32 @@ const content = items => ({ items, styles: { body: { ascent: .8 } } });
 const blocks = items => pageParagraphs(content(items), viewport);
 const signal = new AbortController().signal;
 const paragraph = id => ({ id, kind: "body", text: "Paragraph " + id, layout: "" });
+
+test("conference running headers at body size do not become a paragraph", () => {
+  const sentence = "Published as a conference paper at ICLR 2026";
+  const result = blocks([text(sentence, 60, 76), text("Weight decay is set independently.", 60, 124),
+    text(sentence, 60, 177)]);
+  assert.equal(result.length, 2);
+  assert.match(result[0].text, /^Weight/);
+  assert.equal(result[1].text, sentence);
+});
+
+test("a small stacked fraction in prose keeps its denominator and trailing words in the same row", () => {
+  const result = blocks([text("We define the alignment as", 60, 150, 119),
+    text("α", 181, 150, 7), text("W", 188, 152, 6, 7), text(":=", 196, 150, 10),
+    text("∥Y∥", 217, 145, 16, 7), text("∥W∥∥X∥", 208, 153, 33, 7),
+    text("which relates the magnitudes.", 244, 150, 160)]);
+  assert.equal(result.length, 1);
+  assert.equal(result[0].lines.length, 1);
+  assert.match(result[0].text, /∥Y∥\/\(∥W∥∥X∥\) which/);
+});
+
+test("a subscript directly below a transpose is not a denominator", () => {
+  const [row] = blocks([text("We compute the logit", 60, 150, 100),
+    text("w", 165, 150, 7), text("⊤", 172, 145, 6, 7), text("k", 172, 153, 5, 7),
+    text("using the hidden state.", 183, 150, 115)]);
+  assert.ok(!row.text.includes("/"));
+});
 const fakePage = items => ({
   rotate: 90,
   getTextContent: async () => content(items),
@@ -158,6 +184,19 @@ test("send only text and layout, skip completed rows on retry, keep at most two 
   assert.deepEqual(calls[0], { id: 3, text: "token", math: "x_{i}" });
   assert.deepEqual(results.sort((a, b) => a - b), rows.slice(2).map(b => b.id));
   assert.deepEqual(batches(rows), []);
+});
+
+test("tell the model the exact markers when numbers skip a PDF original", async () => {
+  const rows = [paragraph(1), { id: 2, kind: "formula" }, paragraph(3)];
+  const written = [];
+  await translatePage(rows, signal, (b, value, done) => {
+    if (done) written.push([b.id, value]);
+  }, async (system, body) => {
+    assert.match(system, /@@1@@ @@3@@/);
+    assert.deepEqual(JSON.parse(body).map(b => b.id), [1, 3]);
+    return "@@1@@甲\n@@3@@乙";
+  });
+  assert.deepEqual(written, [[1, "甲"], [3, "乙"]]);
 });
 
 test("stopping mid-stream drops late chunks and prevents queued page requests", async () => {

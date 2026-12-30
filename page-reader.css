@@ -46,6 +46,7 @@
 
 #pdfsel-page header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   padding: 11px 12px 11px 18px;
@@ -111,6 +112,7 @@
 
 #pdfsel-page-list {
   overflow: auto;
+  overflow-anchor: none;
   overscroll-behavior: contain;
   scroll-padding-block: 14px;
   padding: 10px 10px 26px;
@@ -137,6 +139,10 @@
   font-variant-numeric: tabular-nums;
   line-height: 27px;
   text-align: center;
+}
+
+.pdfsel-paragraph:is([data-kind="formula"], [data-kind="table"])::before {
+  content: "";
 }
 
 .pdfsel-paragraph:hover {
@@ -326,34 +332,62 @@
   }
 }
 
-@media (max-width: 620px) {
-  #mainContainer.pdfsel-reading #viewerContainer:not(.pdfPresentationMode) {
+@media screen {
+  #mainContainer.pdfsel-reading.pdfsel-stacked #viewerContainer:not(.pdfPresentationMode) {
     right: 0;
     bottom: 43%;
   }
 
-  #pdfsel-page:not([hidden]) {
+  .pdfsel-stacked #pdfsel-page:not([hidden]) {
     inset: 57% 0 0;
     width: auto;
     border: none;
     border-top: 1px solid var(--pdfsel-line);
   }
 
-  #pdfsel-page-divider {
+  .pdfsel-stacked #pdfsel-page-divider {
     display: none;
   }
 }
 
 @media (max-width: 425px) {
+  #mainContainer {
+    min-width: 0;
+  }
   #toolbarContainer #toolbarViewer #toolbarViewerLeft {
     margin-inline-start: 0;
   }
 
   #toolbarContainer #pageNumber {
-    width: 38px;
+    width: 40px;
+    padding-inline: 2px;
+    box-sizing: border-box;
   }
 
   #toolbarContainer #editorModeSeparator {
+    display: none;
+  }
+}
+
+@media (max-width: 395px) {
+  #toolbarContainer #toolbarViewer .toolbarButton {
+    width: 24px;
+    padding-inline: 0;
+  }
+  #toolbarContainer #toolbarViewer #numPages {
+    padding-inline: 1px;
+  }
+}
+
+@media (max-width: 372px) {
+  #toolbarContainer #numPages {
+    display: none;
+  }
+}
+
+@media (max-width: 330px) {
+  #toolbarContainer #toolbarViewer .splitToolbarButtonSeparator,
+  #toolbarContainer #toolbarViewer .verticalToolbarSeparator {
     display: none;
   }
 }

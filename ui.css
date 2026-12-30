@@ -178,7 +178,14 @@
 
 .pdfsel-panel.is-term h2 {
   color: var(--pdfsel-accent);
-  font-size: 15px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.32;
+  padding-inline-start: 1em;
+  text-indent: -1em;
 }
 
 .pdfsel-actions {
@@ -498,6 +505,16 @@
   font-size: 13px;
   line-height: 1.6;
   overflow: auto;
+}
+
+.pdfsel-message button {
+  color: inherit;
+  background: transparent;
+  border: none;
+  font: inherit;
+  padding-inline: 5px;
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 .pdfsel-notice {

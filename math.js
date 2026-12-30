@@ -1,19 +1,39 @@
 import katex from "./vendor/katex/katex.mjs";
 
-const pairs = { "\\(": "\\)", "\\[": "\\]", "$$": "$$" };
+// Some responses escape the delimiters twice. Match their actual length,
+// never unescape a whole translation (a matrix uses \\ between rows).
+const opening = /\\{1,2}[([]|\$\$/;
+const closing = { "(": ")", "[": "]", "$": "$" };
+
+function delimiters(source, open) {
+  const kind = open.at(-1);
+  const end = open.slice(0, -1) + closing[kind];
+  // A repeated wrapper such as \(\(d_k\)\) is different from two
+  // adjacent expressions. Wait for *both* closing tokens on a stream.
+  const twice = kind !== "$" && source.startsWith(open, open.length);
+  return { size: twice ? open.length * 2 : open.length, end: twice ? end + end : end, kind };
+}
 
 // Keep a partial delimiter or unfinished formula out of the visible text.
 // Each complete expression is typeset once, even on long streams.
 export function nextPart(source, final) {
-  const open = /\\[([]|\$\$/.exec(source);
+  const open = opening.exec(source);
   if (open?.index === 0) {
-    const close = source.indexOf(pairs[open[0]], 2);
+    const { size, end, kind } = delimiters(source, open[0]);
+    const close = source.indexOf(end, size);
     if (close < 0) return final ? { text: source, broken: true } : null;
-    const tex = source.slice(2, close).trim();
-    return { text: source.slice(0, close + 2), tex, display: open[0] !== "\\(" || /\\tag\*?\{/.test(tex) };
+    const text = source.slice(0, close + size);
+    let tex = source.slice(size, close).trim();
+    // A fully escaped, simple expression can also have doubled commands.
+    // Leave environments, manual line breaks and mixed escaping untouched.
+    if (size === 3 && /\\\\[a-zA-Z]/.test(tex) && !/\\(?:begin|end)\b/.test(tex) &&
+        !tex.replace(/\\\\(?=[a-zA-Z])/g, "").includes("\\")) {
+      tex = tex.replace(/\\\\(?=[a-zA-Z])/g, "\\");
+    }
+    return { text, tex, display: kind !== "(" || /\\tag\*?\{/.test(tex) };
   }
   let end = open?.index ?? source.length;
-  if (!open && !final && /[\\$]$/.test(source)) end--;
+  if (!open && !final) end -= /(?:\\{1,2}|\$)$/.exec(source)?.[0].length ?? 0;
   return end ? { text: source.slice(0, end) } : null;
 }
 
@@ -114,7 +134,8 @@ export function createRenderer(result, originals = []) {
       if (!part) {
         // Preview a complete first expression while the rest is streaming.
         if (!offset && !preview && value.length > 5) {
-          const parts = displayParts(value.slice(2)).parts;
+          const { size } = delimiters(value, opening.exec(value)[0]);
+          const parts = displayParts(value.slice(size)).parts;
           if (parts.length > 1 && /[=∈≤≥]/.test(parts[0])) {
             try {
               preview = renderFormula({ tex: parts[0], display: true });

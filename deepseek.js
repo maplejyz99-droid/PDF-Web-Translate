@@ -5,7 +5,7 @@ export const DEEPSEEK_MODEL = "deepseek-flash";
 
 const MAX_SELECTION_LENGTH = 4000;
 const HTTP_ERRORS = {
-  401: "DeepSeek API Key 无效。请在「更多工具」里打开 DeepSeek 设置检查密钥。",
+  401: "DeepSeek API Key 无效，请检查密钥。",
   402: "DeepSeek 账户余额不足。",
   429: "DeepSeek 请求过于频繁。请稍后重试。",
   503: "DeepSeek 服务暂时繁忙。请稍后重试。",
@@ -35,8 +35,19 @@ export function isTerm(text) {
     (!/\p{Script=Han}/u.test(text) || text.length <= 10);
 }
 
+function failure(message, code) {
+  return Object.assign(new Error(message), { code });
+}
+
+export function translationIssue(error, page = false) {
+  const settings = error?.code === "missing-key" ? "打开设置" : error?.code === 401 ? "检查密钥" : "";
+  const message = page && error?.code === "length" ? "本页译文超过长度上限，请改用划词翻译。" :
+    error?.message || "翻译失败，请重试。";
+  return { message, settings };
+}
+
 function checkFinish(reason) {
-  if (reason === "length") throw new Error("译文超过长度上限。请缩小选区后再翻译。");
+  if (reason === "length") throw failure("译文超过长度上限。请缩小选区后再翻译。", reason);
   if (reason && reason !== "stop") throw new Error("翻译未完成，请重试。");
 }
 
@@ -100,7 +111,7 @@ export async function translateSelection(text, signal, onUpdate = () => {}, onRe
 export async function streamTranslation(system, content, signal, onUpdate, onRequest) {
   const settings = await chrome.storage.local.get(API_KEY_SETTING);
   const apiKey = settings[API_KEY_SETTING];
-  if (!apiKey) throw new Error("请在「更多工具」里打开 DeepSeek 设置，填写 API Key。");
+  if (!apiKey) throw failure("请先填写 DeepSeek API Key。", "missing-key");
   signal.throwIfAborted();
   const timeout = AbortSignal.timeout(60_000);
   try {
@@ -130,7 +141,7 @@ export async function streamTranslation(system, content, signal, onUpdate, onReq
     onRequest?.(sent);
     const response = await pending;
     if (!response.ok) {
-      throw new Error(HTTP_ERRORS[response.status] ?? `DeepSeek 请求失败（HTTP ${response.status}）。`);
+      throw failure(HTTP_ERRORS[response.status] ?? `DeepSeek 请求失败（HTTP ${response.status}）。`, response.status);
     }
     return await readTranslation(response, onUpdate);
   } catch (error) {
