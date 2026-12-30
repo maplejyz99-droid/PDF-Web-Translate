@@ -4,7 +4,6 @@ import { enableAnnotations } from "./annotations.js";
 import { parseArxivPdfUrl } from "./pdf-source.js";
 import { reviewLoad } from "./review-load.js";
 
-const toolbar = document.querySelector("#toolbarContainer");
 const nativeButton = document.querySelector("#pdfsel-native");
 const emptyState = document.querySelector("#pdfsel-empty");
 const loading = document.querySelector("#pdfsel-loading");
@@ -18,72 +17,129 @@ document.querySelector("#pdfsel-open-file").addEventListener("click", () => {
   document.querySelector("#fileInput")?.click();
 });
 
-function enableEditorHoverMenus(eventBus) {
+function showEditorValues(group, eventBus) {
+  for (const slider of group.querySelectorAll(".editorParamsToolbar input[type=range]")) {
+    const value = document.createElement("span");
+    value.className = "pdfsel-tool-value";
+    value.setAttribute("aria-hidden", "true");
+    slider.after(value);
+    const update = () => {
+      const text = slider.id === "editorInkOpacity" ? Math.round(slider.valueAsNumber * 100) + "%" : slider.value;
+      if (value.textContent !== text) value.textContent = text;
+    };
+    slider.addEventListener("input", update);
+    // PDF.js sets input.value directly when selecting an existing mark.
+    eventBus.on("annotationeditorparamschanged", update);
+    update();
+  }
+}
+
+function enableEditorMenus(eventBus) {
+  const toolbar = document.querySelector("#toolbarContainer");
+  const group = toolbar.querySelector("#editorModeButtons");
+  showEditorValues(group, eventBus);
   if (!matchMedia("(hover: hover)").matches) return;
 
-  for (const menu of toolbar.querySelectorAll(".toolbarButtonWithContainer > .editorParamsToolbar.doorHangerRight")) {
+  const menus = group.querySelectorAll(".editorParamsToolbar.doorHangerRight:not(#signaturePropertiesPanel)");
+  const items = Array.from(menus, menu => {
     const tool = menu.parentElement;
     const button = tool.querySelector(":scope > .toolbarButton");
-    const requiresActiveTool = menu.classList.contains("menu");
-    let hovered = false;
-    let keyboardFocus = false;
-    let touch = false;
-    let hideTimer;
+    // Image/signature insertion requires the corresponding PDF.js editing mode.
+    const needsMode = menu.classList.contains("menu");
+    const available = () => !button.disabled && (!needsMode || button.classList.contains("toggled"));
+    return { tool, button, menu, available };
+  });
+  let current = null;
+  let source;
+  let timer;
+  // The browser's color picker lives outside the toolbar. Hiding its
+  // input while it is open also destroys the picker.
+  const pickingColor = () => current?.menu.querySelector('input[type="color"]:open');
 
-    function updateMenu() {
-      const active = button.classList.contains("toggled");
-      const wantsMenu = touch ? active : hovered || keyboardFocus;
-      const open = !button.disabled && wantsMenu && (active || !requiresActiveTool);
-      button.setAttribute("aria-pressed", active);
+  // PDF.js owns .toggled, and resets all menus on mode changes. Reapply
+  // the single preview independently from the selected annotation tool.
+  function sync() {
+    for (const item of items) {
+      const { button, menu } = item;
+      const open = current === item && item.available();
+      button.setAttribute("aria-pressed", button.classList.contains("toggled"));
       button.setAttribute("aria-expanded", open);
       menu.classList.toggle("hidden", !open);
     }
-
-    tool.addEventListener("pointerenter", (event) => {
-      if (event.pointerType === "touch") return;
-      clearTimeout(hideTimer);
-      touch = false;
-      hovered = true;
-      updateMenu();
-    });
-    tool.addEventListener("pointerleave", () => {
-      clearTimeout(hideTimer);
-      // Give the pointer time to cross the gap between the button and menu.
-      hideTimer = setTimeout(() => {
-        hovered = false;
-        updateMenu();
-      }, 140);
-    });
-    tool.addEventListener("pointerdown", (event) => {
-      touch = event.pointerType === "touch";
-      keyboardFocus = false;
-    }, true);
-
-    button.addEventListener("focus", () => {
-      keyboardFocus = button.matches(":focus-visible");
-      if (keyboardFocus) touch = false;
-      updateMenu();
-    });
-    tool.addEventListener("focusout", (event) => {
-      if (tool.contains(event.relatedTarget)) return;
-      keyboardFocus = false;
-      updateMenu();
-    });
-    tool.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape" || menu.classList.contains("hidden")) return;
-      event.preventDefault();
-      event.stopPropagation();
-      button.focus({ preventScroll: true });
-      hovered = false;
-      keyboardFocus = false;
-      touch = false;
-      updateMenu();
-    });
-
-    // PDF.js updates the selected tool first. Keep its menu state independent.
-    eventBus.on("annotationeditormodechanged", updateMenu);
-    updateMenu();
   }
+
+  function show(item, via) {
+    if (current !== item && pickingColor()) return;
+    clearTimeout(timer);
+    source = via;
+    if (current === item) return;
+    current = item;
+    sync();
+  }
+  const dismiss = () => show(null);
+  function closeAfterLeave() {
+    // Cancel can close the native popup without firing change or blur.
+    if (pickingColor()) timer = setTimeout(closeAfterLeave, 150);
+    else dismiss();
+  }
+  const otherMenuOpen = () => document.querySelector("#secondaryToolbar:not(.hidden), #pdfsel-page-menu:popover-open");
+
+  for (const item of items) {
+    const { tool, button } = item;
+    tool.addEventListener("pointerenter", event => {
+      if (event.pointerType === "touch" || event.buttons || (current !== item && pickingColor())) return;
+      clearTimeout(timer);
+      if (!item.available() || otherMenuOpen()) return dismiss();
+      if (current === item) return;
+      // Ignore brief passes over neighbours on the way to a control.
+      timer = setTimeout(() => show(item, "pointer"), current ? 65 : 100);
+    });
+    tool.addEventListener("pointerleave", event => {
+      if (event.pointerType === "touch") return;
+      clearTimeout(timer);
+      if (current && source === "pointer") timer = setTimeout(closeAfterLeave, 110);
+    });
+    // Capture before PDF.js toggles the tool. Never wait for hover on a click.
+    button.addEventListener("click", event => {
+      if (!event.isTrusted) return;
+      if (button.classList.contains("toggled")) return dismiss();
+      show(item, event.detail === 0 && !event.pointerType ? "keyboard" : "pointer");
+    }, true);
+    tool.addEventListener("focusin", event => {
+      if (!event.target.matches(":focus-visible")) return;
+      if (item.available() && !otherMenuOpen()) show(item, "keyboard");
+      else dismiss();
+    });
+    tool.addEventListener("focusout", event => {
+      if (current === item && source === "keyboard" && !tool.contains(event.relatedTarget)) dismiss();
+    });
+  }
+
+  // A diagonal path to the leftmost swatch can brush the translation
+  // button. Allow the normal leave delay there, but close at print/save.
+  toolbar.addEventListener("pointerover", event => {
+    if (event.target.closest("#printButton, #downloadButton, #secondaryToolbarToggleButton")) dismiss();
+  });
+  toolbar.addEventListener("focusin", event => {
+    if (!group.contains(event.target)) dismiss();
+  });
+  document.addEventListener("pointerdown", event => {
+    // A slider clicked after tabbing into the panel should close on exit too.
+    if (!group.contains(event.target)) dismiss();
+    else if (current?.tool.contains(event.target)) source = "pointer";
+  }, true);
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || pickingColor()) return;
+    clearTimeout(timer);
+    if (!current || current.menu.classList.contains("hidden")) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (current.menu.contains(document.activeElement)) current.button.focus({ preventScroll: true });
+    dismiss();
+  }, true);
+  document.querySelector("#pdfsel-page-menu").addEventListener("beforetoggle", dismiss);
+  eventBus.on("annotationeditormodechanged", sync);
+  sync();
 }
 
 function showLoadMessage(message) {
@@ -219,7 +275,7 @@ document.addEventListener("webviewerloaded", () => {
   window.PDFViewerApplicationOptions.set("enableSelectionRendering", false);
   void enablePageReader(application);
   void application.initializedPromise.then(() => {
-    enableEditorHoverMenus(application.eventBus);
+    enableEditorMenus(application.eventBus);
     enableTranslations(application);
     const openBytes = enableAnnotations(application);
     application.eventBus.on("pagesinit", () => {

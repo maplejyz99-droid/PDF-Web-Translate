@@ -67,6 +67,120 @@ try {
     req.onerror = () => reject(req.error);
   }));
   await open(0);
+  // Watch every paint during a real pointer sweep. Waiting only for the final
+  // open panel misses two or three overlapping popups during the transition.
+  const menu = name => "#editor" + name + "ParamsToolbar";
+  const button = name => "#editor" + name + "Button";
+  const preview = async name => {
+    await page.hover(button(name));
+    await page.waitForSelector(menu(name), { visible: true });
+  };
+  const displayed = () => page.evaluate(() =>
+    [...document.querySelectorAll("#editorModeButtons .editorParamsToolbar")]
+      .filter(el => el.checkVisibility()).map(el => el.id));
+  const activate = async name => {
+    await page.click(button(name));
+    await page.waitForSelector(button(name) + '[aria-pressed="true"]');
+  };
+  await page.evaluate(() => {
+    window.overlap = [];
+    function sample() {
+      const panels = document.querySelectorAll("#editorModeButtons .editorParamsToolbar:not(.hidden)");
+      if (panels.length > 1) window.overlap.push([...panels].map(p => p.id));
+      window.sampleMenus = requestAnimationFrame(sample);
+    }
+    sample();
+  });
+  await activate("Highlight");
+  for (const name of ["FreeText", "Ink", "FreeText", "Highlight", "Ink"]) {
+    await page.hover(button(name));
+  }
+  await page.waitForSelector(menu("Ink"), { visible: true });
+  await settle();
+  assert.deepEqual(await displayed(), ["editorInkParamsToolbar"]);
+  assert.equal(await page.$eval(button("Highlight"), el => el.ariaPressed), "true");
+  assert.equal(await page.$eval(button("Ink"), el => el.ariaPressed), "false");
+  assert.deepEqual(await page.evaluate(() => {
+    cancelAnimationFrame(window.sampleMenus);
+    return window.overlap;
+  }), []);
+
+  // The gap below the icon is part of the menu, even for a slow pointer.
+  const panel = await (await page.$(menu("Ink"))).boundingBox();
+  await page.mouse.move(panel.x + 40, panel.y - 3);
+  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 200)));
+  assert.deepEqual(await displayed(), ["editorInkParamsToolbar"]);
+  const thickness = await (await page.$("#editorInkThickness")).boundingBox();
+  await page.mouse.click(thickness.x + thickness.width / 2, thickness.y + thickness.height / 2);
+  assert.equal(await page.$eval("#editorInkThickness", el =>
+    el.valueAsNumber > 1 && el.value === el.nextElementSibling.textContent), true);
+  await page.hover("#printButton");
+  assert.deepEqual(await displayed(), []);
+  await preview("FreeText");
+  await page.hover("#downloadButton");
+  assert.deepEqual(await displayed(), []);
+  await page.click("#secondaryToolbarToggleButton");
+  await page.hover(button("Highlight"));
+  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 200)));
+  assert.deepEqual(await displayed(), []);
+  await activate("Ink");
+  assert.deepEqual(await displayed(), ["editorInkParamsToolbar"]);
+  await page.click(button("Ink"));
+  await page.waitForSelector(button("Ink") + '[aria-pressed="false"]');
+  assert.deepEqual(await displayed(), []);
+  await page.hover(button("Stamp"));
+  assert.deepEqual(await displayed(), []);
+  await activate("Stamp");
+  assert.deepEqual(await displayed(), ["editorStampParamsToolbar"]);
+  await page.click(button("Stamp"));
+  await page.waitForSelector(button("Stamp") + '[aria-pressed="false"]');
+  await page.mouse.move(80, 310);
+  await page.keyboard.down("Shift");
+  await page.keyboard.press("Tab");
+  await page.keyboard.up("Shift");
+  await page.waitForSelector("#editorInkButton:focus-visible");
+  await page.keyboard.press("Tab");
+  await page.waitForSelector("#editorInkColor:focus");
+  await page.keyboard.press("Escape");
+  assert.deepEqual(await displayed(), []);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "editorInkButton");
+  // Switch from keyboard to mouse without leaving the focused tool first.
+  await page.keyboard.down("Shift");
+  await page.keyboard.press("Tab");
+  await page.keyboard.up("Shift");
+  await page.waitForSelector("#editorFreeTextButton:focus-visible");
+  await page.click("#editorFreeTextFontSize");
+  await page.mouse.move(80, 310);
+  await page.waitForSelector(menu("FreeText"), { hidden: true });
+  // Drive Chromium's real native popup. Assigning input.value bypasses the
+  // pointerleave that used to destroy it as soon as the pointer moved.
+  for (const name of ["FreeText", "Ink"]) {
+    await activate(name);
+    const color = "#editor" + name + "Color";
+    const value = () => page.$eval(color, el => el.value);
+    for (const key of ["Enter", "Escape"]) {
+      const initial = await value();
+      await preview(name);
+      await page.click(color);
+      await page.waitForSelector(color + ":open");
+      await page.mouse.move(760, 280);
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)));
+      assert.ok(await page.$eval(color, el => el.matches(":open") && el.checkVisibility()));
+      // With a pending change Chromium uses the first Escape to reset
+      // the color. Test direct cancellation without a pending change.
+      if (key === "Enter") await page.keyboard.press("ArrowUp");
+      await page.keyboard.press(key);
+      await page.waitForSelector(menu(name), { hidden: true });
+      assert.equal(await page.$eval(button(name), el => el.ariaPressed), "true");
+      if (key === "Enter") assert.notEqual(await value(), initial);
+      else assert.equal(await value(), initial);
+    }
+    await page.click(button(name));
+    await page.waitForSelector(button(name) + '[aria-pressed="false"]');
+  }
+  console.log("Exclusive annotation previews, native color pickers, sliders and keyboard navigation passed.");
+
+  await open(0);
   await go(5);
   await page.click("#editorFreeTextButton");
   await page.mouse.move(80, 310);

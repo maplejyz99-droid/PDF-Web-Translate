@@ -2,6 +2,15 @@
 
 这里按版本记录读者能感受到的变化。部分早期版本合并在后续版本中发布，单独提供安装包的版本见 [GitHub Releases](https://github.com/maplejyz99-droid/PDF-Web-Translate/releases)。
 
+## v0.3.7
+
+- **工具切换。** 修复快速移过高亮、文本和绘图时多个面板叠在一起的问题。短暂经过图标时减少误触，点击立即切换，再次点击取消并收起面板。
+- **取色器。** 修复鼠标移入浏览器原生取色器时，文本和绘图面板连同取色器一起消失的问题。确认或取消后恢复自动收起。
+- **批注参数。** 面板对齐到同一位置，区分当前选中和悬停预览的工具。字号、粗细和独立的不透明度滑块显示实时数值，支持浅色和深色外观。
+- **键盘与鼠标。** 改善从按钮斜移到色块、在键盘和鼠标之间切换的体验。移到打印、保存或更多工具时收起批注面板。新增菜单重叠及原生取色器的浏览器回归测试。
+
+[下载 v0.3.7 安装包](https://github.com/maplejyz99-droid/PDF-Web-Translate/releases/download/v0.3.7/PDF-Web-Translate-v0.3.7.zip) · [查看发布说明](https://github.com/maplejyz99-droid/PDF-Web-Translate/releases/tag/v0.3.7) · [与 v0.3.6 的代码差异](https://github.com/maplejyz99-droid/PDF-Web-Translate/compare/v0.3.6...v0.3.7)
+
 ## v0.3.6
 
 - **批注恢复。** 修复多条批注尚未全部显示时，自动保存可能误删记录的问题。恢复失败时保留原记录并提示重试。数据库连接失效后可重新连接。快速输入文字后点空白处，编辑框不再意外抢回焦点。

@@ -43,7 +43,7 @@
   }
 }
 
-:where(.pdfsel-ui, .settings-page) {
+:where(.pdfsel-ui, .settings-page, #editorModeButtons) {
   color-scheme: light dark;
   --pdfsel-surface: light-dark(#ffffff, #1e2624);
   --pdfsel-background: light-dark(#f4f7f5, #141a18);
@@ -53,6 +53,121 @@
   --pdfsel-accent: light-dark(#145e45, #a8e1c3);
   --pdfsel-on-accent: light-dark(#ffffff, #12251c);
   --pdfsel-hover: light-dark(#e8f3ed, #293a33);
+}
+
+/* One footprint for every annotation panel. The pointer can cross the
+   transparent gap slowly without hitting the page or another control. */
+#editorModeButtons {
+  position: relative;
+  accent-color: var(--pdfsel-accent);
+
+  > .toolbarButtonWithContainer {
+    position: static;
+
+    > .toolbarButton {
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    > .toolbarButton:focus-visible {
+      outline: 2px solid var(--pdfsel-accent);
+      outline-offset: -2px;
+    }
+
+    > .toolbarButton.toggled {
+      box-shadow: inset 0 0 0 1px var(--pdfsel-accent);
+      background: var(--pdfsel-hover);
+      &::before {
+        opacity: 1;
+        background-color: var(--pdfsel-accent);
+      }
+    }
+
+    > .toolbarButton[aria-expanded="true"]::after {
+      content: "";
+      position: absolute;
+      top: 100%;
+      border: 6px solid transparent;
+      border-top: 0;
+      border-bottom-color: var(--pdfsel-surface);
+      z-index: 30001;
+      pointer-events: none;
+    }
+  }
+
+  .editorParamsToolbar.doorHangerRight {
+    inset-inline-end: 0;
+    inset-block-start: calc(100% + 6px);
+    --editor-toolbar-min-width: 0;
+    width: min(240px, 100vw - 48px);
+    --color-accent-primary: var(--pdfsel-accent);
+    --doorhanger-bg-color: var(--pdfsel-surface);
+    --main-color: var(--pdfsel-ink);
+    border-radius: 10px;
+    box-shadow: 0 0 0 1px var(--pdfsel-line), 0 6px 18px rgb(0 0 0 / 15%);
+
+    &::before {
+      inset-inline: 0;
+      width: auto;
+      height: 7px;
+      border: 0;
+      pointer-events: auto;
+    }
+
+    &::after { display: none; }
+  }
+
+  .editorParamsToolbarContainer {
+    padding: 12px 14px;
+    gap: 6px;
+  }
+
+  #highlightParamsToolbarContainer {
+    gap: 12px;
+    .colorPicker { --selected-outline-color: var(--pdfsel-accent); }
+    .swatch { outline-offset: 2px; }
+  }
+
+  #editorHighlightThickness {
+    position: relative;
+    .pdfsel-tool-value {
+      position: absolute;
+      inset-block-start: 0;
+      inset-inline-end: 0;
+    }
+  }
+
+  .editorParamsSetter {
+    gap: 6px;
+    .editorParamsLabel { margin-inline-end: auto; }
+    .editorParamsSlider {
+      min-width: 0;
+      max-width: 108px;
+      flex: 1;
+    }
+    .editorParamsColor {
+      width: 34px;
+      height: 24px;
+      border: none;
+      background: none;
+      &::-webkit-color-swatch-wrapper { padding: 1px; }
+      &::-webkit-color-swatch { border: 1px solid var(--pdfsel-line); border-radius: 5px; }
+    }
+  }
+
+  .pdfsel-tool-value {
+    min-width: 37px;
+    text-align: end;
+    color: var(--pdfsel-accent);
+    font: 600 12px/20px system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+
+  input:is([type="range"], [type="color"]):enabled { cursor: pointer; }
+}
+
+:where(.pdfsel-ui, .settings-page) {
   color: var(--pdfsel-ink);
   font: 400 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   text-align: start;
